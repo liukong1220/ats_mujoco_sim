@@ -59,23 +59,20 @@ bridge、RMUC 场景、RViz 诊断和闭环回归入口。它用于验证从仿�
   `polygon` 是顶板投影，`corridor_polygon` 是两侧高台块之间的净通道，`evaluate_tunnel_pass.py` 按后者评估偏航对齐。
 - 用户 PGM（`rmuc_2027.pgm`）把中央高地的轮廓画成一圈封闭的线：高地内部在 PGM 里与外部不连通（腐蚀 0 格也不连通），
   西半场与东半场之间只能从两个 0.795 m 的隧道通过。
-- 回归：`test/test_rmuc_2027_scene.py`（场景不得引用 2025 资产、网格落在地图系、hfield 与网格表面一致、`tunnels_2027.yaml` 与网格实测一致、
-  隧道净宽与口袋底高度）。
+- 场景与资产校验：通过根仓 `scripts/validate_navigation_config.py` 与 `scripts/s3_mujoco_acceptance.py` 校验单源参数、唯一所有权、隧道几何与独立物理接触（本项目已清理包内 `test/` 目录，不使用 `pytest`/`colcon test`）。
 
-`rmuc_2027_mujoco.launch.py` 是 2027 入口，RMUC 2025/2026 launch 仍保留为兼容场景，
-不能把旧场景结果写成 2027 隧道证据。
+`rmuc_2027_mujoco.launch.py` 是 2027 正式入口（启动默认值统一位于 `config/mujoco_launch_defaults.yaml`，默认起点红基地 `(3.37, 9.03, 0.465, 0)`、默认 `slam:=false`），RMUC 2025/2026 launch 仍保留为兼容场景，不能把旧场景结果写成 2027 隧道证据。
 
-当前最终验收以根仓[2027最终测试方案](../../../docs/nav_acceptance/20261116_2027_final_test_plan.md)为准：
-`tunnel_b_roundtrip`、`ramp_south`、`six_tunnels`，以及默认起点`(13.40,2.00)`到场景中心对称点`(14.60,14.00)`的导航速度。
-红框仅保留为历史兼容；这些当前最终用例尚未新增通过，空场5m/s执行器专项不代替导航速度。
+当前最终验收以根仓 [2027 最终测试方案](../../../docs/nav_acceptance/20261116_2027_final_test_plan.md) 为准：
+有图 Stage A（`B1`、`B2`、`V1`、`T1`、`T2`、`T3` 与 5 项独立故障）与无先验 Stage B（`B1_mapless`、`obstacle_and_dynamic`、`--reload`、22 点建图巡航与建图 `no_path`），并配套独立 `mujoco_geom_normal_v1` geom-pair 物理接触评估器。
 
 仓库支持：
 
-- MuJoCo viewer 交互观察；
+- MuJoCo viewer 与 RViz 开窗交互观察；
 - 无 viewer/headless 自动回归；
-- 与 headless 相同路线下启动完整导航 RViz；
-- 独立 ROS domain 的 single、rectangle、south_corridor、red_box 路线与 P2/P3 故障注入；
-- 最终位置、横移、规划 generation、离散碰撞、接触计数、速度 owner 和零命令验收。
+- `launch_mapping_cruise:=true` 无裁判系统自动建图航线巡航（经 `wait_nav_ready` 事件驱动门控启动 `ats_sentry_behavior`）；
+- 独立 ROS domain 的有图/无先验路线与独立故障注入；
+- 最终位置、横移、规划 generation、离散足迹冲突、`mujoco_geom_normal_v1` 独立物理接触、速度 owner 和零命令验收。
 
 ## 目录
 
@@ -84,6 +81,7 @@ bridge、RMUC 场景、RViz 诊断和闭环回归入口。它用于验证从仿�
 - [系统依赖](#系统依赖)
 - [Quick Start](#quick-start)
 - [启动方式](#启动方式)
+  - [无先验自动建图航线巡航（含 RViz 与 MuJoCo 可视化）](#无先验自动建图航线巡航含-rviz-与-mujoco-可视化)
 - [节点图与参数分层](#节点图与参数分层)
 - [导航目标与回归](#导航目标与回归)
 - [接口与 QoS](#接口与-qos)
@@ -103,8 +101,8 @@ MuJoCo 模型分别描述四个 drive actuator、四个 steer actuator、自由�
 底盘控制保持车体系 `[vx, vy, wz]` 三自由度，可直接验证横移；不会把四舵轮退化为差速模型。
 RMUC 2027底盘包络长×宽为0.581×0.571 m（MJCF半长/半宽0.2905/0.2855），与三套规划footprint一致；隧道通过时0.571 m宽面正对隧道，轮半径0.0425 m。通用诊断模型仍按自身MJCF几何，不代替2027几何验收。
 
-仿真节点实现 steering rate、wheel speed/acceleration 限制、command timeout、急停和反馈发布，
-并通过 `SwerveTelemetry` 暴露目标/实际轮速、转角、估计底盘命令与接触违规计数。
+仿真节点实现 steering rate、有限界 `[jlo, jhi]` 舵角最近等价解、wheel speed/acceleration 限制、command timeout、急停和反馈发布，
+并通过 `SwerveTelemetry` 暴露目标/实际轮速、转角、估计底盘命令与 `mujoco_geom_normal_v1` 接触分类诊断。
 
 ### LiDAR、ToF 与定位输入
 
@@ -153,8 +151,7 @@ URDF 由 `ats_robot_description/urdf/ats_sentry.urdf.xacro` 生成（`robot_desc
 根 link 是 `gimbal_yaw_odom`（底盘板），其余零件各自成 link `part_*`（RViz 一个 link 只用一种颜色），用恒等固定关节挂在根上。`robot_state_publisher` 只发布
 `gimbal_yaw_odom->part_*` 的 `/tf_static`，不会和仿真自己发布的 `odom->gimbal_yaw_odom`、`gimbal_yaw_odom->base_footprint/front_mid360` 冲突。轮和舵的转角不会动（仿真不发布 `/joint_states`）。
 
-默认 RViz 保留车辆、`/registered_scan` 当前帧点云及 `front_mid360` 坐标轴；开启累计地图与局部规划栅格，
-ROG 占据/膨胀/unknown/ESDF 体素、距离场、路径和安全调试组默认关闭。可手动启用 `/mujoco/livox_points` 原始雷达点云。
+默认 RViz（`rviz/mujoco_navigation.rviz`）开启全部 6 个顶层分组：定位（车辆模型、`/localization`、`/odometry`、独立真值、`/goal_pose` 与 `front_mid360` 传感器坐标轴）、点云（`/registered_scan` 当前帧）、局部规划窗口（`/rog_map_adapter/viz/planning_grid`、`/rog_map/odom_layer` 累计二维地图与 `/rog_map/bounds`）、距离场（5 场零厚度彩虹 Flat Squares `/rog_map_adapter/viz/esdf_cloud` 与净空轮廓）、路径（JPS/MINCO/滚动锚点/MPC 预测与参考）与安全（底盘矩形足迹框）；原生 ROG 3D 体素组与 `/mujoco/livox_points` 原始扫描默认关闭以减轻渲染负载。
 底盘转动会改变雷达射线方向与原始点云；去畸变后的世界系静态障碍点保持固定位置。
 
 MuJoCo 自带的 3D 窗口：`use_viewer:=true show_viewer:=true`。窗口在后台线程里打开，桌面锁屏时要等到解锁才会出现，仿真照常运行；
@@ -164,15 +161,15 @@ MuJoCo 自带的 3D 窗口：`use_viewer:=true show_viewer:=true`。窗口在后
 
 噪声默认全关（回归用），带固定种子：`enable_range_noise`（σ 2 cm）、`enable_imu_noise`（白噪声 + 零偏随机游走）、`enable_imu_saturation`（6 g / 35 rad/s），`noise_seed`。
 
-`lidar_self_exclusion:=false` 关闭仿真对车体自身几何的排除，用来检查车体自身点（见 `scripts/mujoco_lidar_visibility_probe.py`）。
+`lidar_self_exclusion:=false` 关闭仿真对车体自身几何的排除，用于诊断车体自身遮挡点。
 
 限制：LIO 模式不支持侧向 ToF。CPU 射线追踪耗时随场景复杂度增长；10 Hz 是仿真时间频率，仿真慢于实时则墙钟频率随之降低。
 
 `lidar_threads` 默认 0，按当前进程可用 CPU affinity 的 1/3 自动选择，最少 1、最多 8；仅雷达子进程绑定该预算，
 物理/导航进程的 affinity 不变，BLAS/OMP 隐式线程限制为 1。每个追踪线程持有独立 `MjData`，
 结果与串行一致。密度从完整 0.1 s 扫描图案均匀抽取，降密度不改变帧周期和扫描相位。
-旧 12000 射线/20 Hz 的计时不作为当前性能结论；本轮证据见根仓
-[`20261116_profile_sensor_update.json`](../../../docs/nav_acceptance/20261116_profile_sensor_update.json)。
+当前 10 Hz / 最多 20,000 射线配置的性能与双阶段验收实测见根仓
+[2027 最终测试方案](../../../docs/nav_acceptance/20261116_2027_final_test_plan.md)。
 
 LIO模式自动启用`use_sim_time`。运动时间与健康租约使用不同的时钟，不能把所有超时都按实时率等比放大：
 
@@ -184,7 +181,7 @@ LIO模式自动启用`use_sim_time`。运动时间与健康租约使用不同的
 | Goal Manager `replan_stall_timeout_sec/replan_min_interval_sec` | 启用sim time时按运动ROS时间，固定4.0/2.0 s，不乘租约系数 |
 | action目标timeout | 按节点时钟，LIO为`/clock`；runner另有墙钟等待预算，二者分别记录 |
 
-旧红框和旧20 Hz扫描的超时/实时率实验只代表当时行为；不将“实时率低就设10倍租约”作为当前通用配置。先定位输入、时钟和调度问题，保留失效急停；11月16日d103/d107在首个有效身份化odom前LOST，尚无完整导航通过。
+旧红框和旧 20 Hz 扫描的超时/实时率实验只代表历史行为；不将“实时率低就设固定大租约”作为通用配置，而是优先定位输入、时钟与调度问题并保留失效急停。
 
 ### 静态图与场景坐标一致性
 
@@ -199,9 +196,9 @@ occupied/free/unknown 与图像 Y 轴翻转语义，并用 RELIABLE + TRANSIENT_
 `rmuc_2027_mujoco.launch.py` 直接编排：
 
 ```text
-MuJoCo sensors -> small_gicp_relocalization + localization_fusion
-               -> terrain_analysis(_ext) + ROGMap -> adapter
--> JPS/MINCO -> Goal Manager -> ats_swerve_mpc
+MuJoCo sensors -> Point-LIO + small_gicp_relocalization + localization_fusion
+               -> terrain_analysis_ext + ROGMap (5 cm) -> 进程内 adapter
+-> 统一混合 JPS/A* + O2 滚动 MINCO -> Goal Manager -> 唯一 OSQP SQP-RTI MPC
 -> /cmd_vel/autonomy_raw -> cmd_vel_arbiter -> /cmd_vel/selected
 -> twist_to_motion_ctrl -> /motion_control -> MuJoCo
 ```
@@ -211,27 +208,28 @@ MuJoCo sensors -> small_gicp_relocalization + localization_fusion
 `planner_status_topic=/minco/planning_status`、`map_ready_topic=/rog_map_adapter/ready`；
 `twist_to_motion_ctrl.input_topic` 为 `/cmd_vel/selected`。MuJoCo 不启动 fake/chassis yaw 速度变换，
 也没有串口链路，因此 arbiter 显式使用 `require_serial_link:=False`；自动源仍需要
-`ExecutionCommand`，手动 `/cmd_vel` 可优先覆盖。键鼠到 `/motion_control` 的运行闭环与独立物理接触 evaluator 仍为**未验证**；旧2027 `tunnel_B`无viewer片段不等于当前LIO真实B往返及六隧道最终验收通过。
+`ExecutionCommand`，手动 `/cmd_vel` 可优先覆盖。独立物理接触评估器 `mujoco_geom_normal_v1` 已接入验收链；键鼠到 `/motion_control` 的手动运行闭环与开窗 GUI 画面仍记为**未验证**。
 
 ## 功能模块
 
 | 模块 | 入口 | 说明 |
 | :--- | :--- | :--- |
-| 物理仿真 | `ats_mujoco_sim` | 加载 XML、执行 MuJoCo step、接收底盘命令、发布状态与接触 telemetry |
-| 四舵轮运动学 | `ats_mujoco_sim/kinematics.py` | `[vx, vy, wz]` 到四轮 drive/steer 目标及反馈估计 |
-| LiDAR/ToF | `mujoco_lidar/`、`mid360_model.py` | CPU/JAX/Taichi ray casting、Livox 扫描模式和点云发布 |
-| 静态地图 | `static_map_publisher` | 历史定位模式发布静态 `/map`，建图模式使用在线地图 |
+| 物理仿真 | `ats_mujoco_sim` | 加载 XML、执行 MuJoCo step（含有限界舵角控制）、接收底盘命令、发布状态与接触 telemetry |
+| 四舵轮运动学与接触分类 | `ats_mujoco_sim/kinematics.py` | `[vx, vy, wz]` 到四轮 drive/steer 目标、反馈估计与 `mujoco_geom_normal_v1` 接触判据 |
+| 启动默认配置 | `config/mujoco_launch_defaults.yaml`、`launch_args.py` | 统一管理 5 份 MuJoCo launch 的定位、自动建图与场景默认参数 |
+| 巡航就绪门控 | `wait_nav_ready`（`wait_nav_ready.py`） | `launch_mapping_cruise:=true` 时等待仿真/定位 `TRACKING`/TF/快照 epoch/Action/核心节点稳定就绪后再拉起行为树 |
+| LiDAR/ToF | `mujoco_lidar/`、`mid360_model.py` | CPU（Embree 网格加速）/JAX/Taichi ray casting、Livox 扫描模式和点云发布 |
+| 静态地图 | `static_map_publisher` | 有图模式发布 durable `/map`，建图模式（`slam:=true`）不启动 |
 | 速度仲裁 | `ats_cmd_vel_arbiter` 包 `cmd_vel_arbiter_node` | `/cmd_vel` 与 `/cmd_vel/autonomy_raw` 到 `/cmd_vel/selected` |
 | 速度 bridge | `twist_to_motion_ctrl` | `/cmd_vel/selected` 到 `manda_can_control/msg/MotionCtrl` |
-| 场地资产 | `models/`、`maps/` | RMUC 2025/2026 chassis、mesh、heightfield、wall collisions；`maps/` 内为 RMUC 2026 图 |
+| 场地资产 | `models/`、`maps/` | RMUC 2025/2026/2027 与 RMUL 2027 chassis、mesh、heightfield、roof boxes |
 | 资产生成 | `generate_*`、`refine_*`、`patch_*` | 地形、场景、墙体和导航图生成/修正工具 |
-| 导航编排 | `rmuc_2025_mujoco.launch.py` | 物理、static map、GICP/fusion、地形分析、ROGMap、adapter、MINCO、Goal Manager、MPC、arbiter、RViz |
-| 仿真 profile | `config/rmuc_2025_navigation.yaml` | 叠加在根仓 `node_params.yaml` 之上的 RMUC 仿真参数 |
-| 回归入口 | 根仓 `scripts/s3_mujoco_acceptance.py` 与 `rmuc_2027_mujoco.launch.py` | 路线、owner、终点、安全停机与跟踪证据验收 |
-| 曲率分析 | 根仓 `scripts/analyze_reference_curvature.py` | 从 rosbag 计算 MINCO reference 的弧长曲率指标 |
+| 导航编排 | `rmuc_2027_mujoco.launch.py` / `rmuc_2025_mujoco.launch.py` | 物理、static map、LIO/GICP/fusion、地形分析、ROGMap/adapter、MINCO、Goal Manager、OSQP MPC、arbiter、RViz、可选 `ats_sentry_behavior` |
+| 仿真叠层与航线 | `config/rmuc_2025_navigation.yaml`、`rmuc_2027_navigation.yaml`、`*_waypoints.csv` | 极简高程窗口/隧道走廊矩形叠层与 3 份 RMUC 2027 无图建图/全图导航巡航 CSV |
+| 回归入口 | 根仓 `scripts/s3_mujoco_acceptance.py` 与 `rmuc_2027_mujoco.launch.py` | 路线、owner、终点、独立物理接触、安全停机与跟踪证据验收 |
 
-`ats_mujoco_sim` 包本身的 console scripts 只有 `ats_mujoco_sim`、`static_map_publisher`、
-`twist_to_motion_ctrl` 和上表中的资产生成工具；LiDAR/ToF 在 `ats_mujoco_sim` 进程内发布，
+`ats_mujoco_sim` 包本身的 console scripts 包括 `ats_mujoco_sim`、`static_map_publisher`、
+`twist_to_motion_ctrl`、`wait_nav_ready` 和上表中的资产生成工具；LiDAR/ToF 在 `ats_mujoco_sim` 进程内发布，
 没有独立的 LiDAR 发布节点。
 
 ## 系统依赖
@@ -282,20 +280,18 @@ python3 -m pip install --user taichi    # 仅 lidar_backend:=taichi/ti
 ### 正式工作区构建
 
 ```bash
-cd /home/ats/ATS_2026_snetry_test
+cd "$HOME/文档/27"
 source /opt/ros/humble/setup.bash
-MAKEFLAGS=-j1 colcon build --base-paths src --symlink-install \
-  --packages-up-to ats_mujoco_sim \
-  --parallel-workers 1
+./build.sh --packages-select ats_mujoco_sim
 source install/setup.bash
 ```
 
-必须使用 `--base-paths src`；单独执行 Python 或 CMake 语法检查不等价于 ROS 包级构建。
+必须使用根目录 `./build.sh` 或带 `--base-paths src -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF` 的构建命令；单独执行 Python 或 CMake 语法检查不等价于 ROS 包级构建。
 
 ### 检查 Launch 参数
 
 ```bash
-ros2 launch ats_mujoco_sim rmuc_2025_mujoco.launch.py --show-args
+ros2 launch ats_mujoco_sim rmuc_2027_mujoco.launch.py --show-args
 ```
 
 ## 启动方式
@@ -364,6 +360,66 @@ ros2 launch ats_mujoco_sim rmuc_2027_mujoco.launch.py \
 sim-only 视图需同时指定 `rviz_config_file:=$(ros2 pkg prefix ats_mujoco_sim)/share/ats_mujoco_sim/rviz/mujoco_sim_observe.rviz`；
 一般不要与完整导航 RViz 同时打开。
 
+### 无先验自动建图航线巡航（含 RViz 与 MuJoCo 可视化）
+
+`rmuc_2027_mujoco.launch.py` 内置无裁判系统自动建图巡航模式（`launch_mapping_cruise:=true`，默认 `false`），所有默认键集中于 `config/mujoco_launch_defaults.yaml`。启用后，先运行独立事件驱动门控 `wait_nav_ready` 等待以下 5 类条件全部就绪并连续稳定 `mapping_cruise_stable_sec`（默认 `1.5 s`）：
+
+1. 仿真 `/clock` 推进与 `/simulation/ground_truth/odometry` 在线；
+2. 定位 `/localization/status == STATE_TRACKING`（`epoch > 0`、`map_to_odom_valid=true`）且 TF `map -> odom -> gimbal_yaw_odom` 可查；
+3. `/rog_map_adapter/ready=true` 且 `/rog_map_adapter/planning_snapshot` 的 `localization_epoch` 与定位一致；
+4. `/ats_navigate_to_pose` action server 可达且 5 个核心导航控制节点全在线；
+5. 就绪后先拉起 `ats_sentry_behavior_server`，错峰 `mapping_cruise_start_delay_sec`（默认 `1.0 s`）再拉起 `ats_sentry_behavior_client`（默认 `mapping_cruise_tree:=rmuc_2026_test_mapping_points`）按 CSV 顺序执行航点，消除提前启动导致的 `SERVER_UNREACHABLE` 刷屏。
+
+内置 3 份 RMUC 2027 航线 CSV（位于 `config/`，起点均为红基地 `(3.37, 9.03, 0.465, 0)`，且 `odom_layer_origin_x/y:=auto` 自动对齐 `40 × 30 m` / `0.05 m` 全局建图层）：
+
+| CSV 文件 | 点数与路线说明 |
+| :--- | :--- |
+| `rmuc_2027_mapping_cruise_waypoints.csv`（默认） | **17 点顺时针全场建图**（`60.5 m`）：红基地 -> 西北斜道 -> `tunnel_B_mirror` -> `ramp_bridge_mirror` -> 东坪/蓝基地 -> 东南斜道 -> `tunnel_B` -> `ramp_bridge` -> 西坪 -> 西南角 `(2.35, 4.10)`，避开双侧颠簸带 |
+| `rmuc_2027_mapping_then_nav_test_waypoints.csv` | **22 点一键连跑**：Phase 1 先跑完 17 点顺时针全场建图，紧接 Phase 2 自动跑 5 点跨场全图导航测试 |
+| `rmuc_2027_fullmap_nav_test_waypoints.csv` | **5 点建图后跨场全图导航测试**：从西南角 `(2.35, 4.10)` 依次跨场导航至北隧道东口 `(16.20, 14.60)` -> 西北口袋 `(6.00, 14.50)` -> 东坪北 `(23.10, 10.30)` -> 南隧道西口 `(11.60, 1.50)` -> 东南口袋 `(21.40, 2.40)` |
+
+**1) 17 点全场无图建图巡航（开启 RViz + MuJoCo 窗口可视化）**：
+
+```bash
+ros2 launch ats_mujoco_sim rmuc_2027_mujoco.launch.py \
+  localization_source:=lio slam:=true use_identified_odometry:=true \
+  lidar_threads:=0 lidar_downsample:=0 \
+  launch_mapping_cruise:=true spin_enabled:=true \
+  use_viewer:=true show_viewer:=true use_rviz:=true
+```
+
+**2) 22 点一键连跑（17 点无图建图 + 5 点跨场全图导航测试，开启 RViz + MuJoCo 可视化）**：
+
+```bash
+ros2 launch ats_mujoco_sim rmuc_2027_mujoco.launch.py \
+  localization_source:=lio slam:=true use_identified_odometry:=true \
+  lidar_threads:=0 lidar_downsample:=0 \
+  launch_mapping_cruise:=true spin_enabled:=true \
+  mapping_cruise_csv:="$(ros2 pkg prefix ats_mujoco_sim)/share/ats_mujoco_sim/config/rmuc_2027_mapping_then_nav_test_waypoints.csv" \
+  use_viewer:=true show_viewer:=true use_rviz:=true
+```
+
+**3) 仅运行 5 点跨场全图导航测试（配合西南角出生点与已有图，开启 RViz + MuJoCo 可视化）**：
+
+```bash
+ros2 launch ats_mujoco_sim rmuc_2027_mujoco.launch.py \
+  localization_source:=lio slam:=false use_identified_odometry:=true \
+  start_x:=2.35 start_y:=4.10 \
+  lidar_threads:=0 lidar_downsample:=0 \
+  launch_mapping_cruise:=true spin_enabled:=true \
+  mapping_cruise_csv:="$(ros2 pkg prefix ats_mujoco_sim)/share/ats_mujoco_sim/config/rmuc_2027_fullmap_nav_test_waypoints.csv" \
+  use_viewer:=true show_viewer:=true use_rviz:=true
+```
+
+**4) 运行中显式保存建图产物（在按 `Ctrl+C` 停止仿真之前，另开同 `ROS_DOMAIN_ID` 终端执行）**：
+
+```bash
+python3 scripts/save_s3_map.py --prefix /tmp/opencode/rmuc2027_mapless/map
+# 输出 map.yaml / map.pgm / map.pcd（map 系三维重定位先验）与 map.cells.pcd
+```
+
+> 远程或无桌面 `DISPLAY` 环境将 `use_viewer:=false show_viewer:=false use_rviz:=false` 切换为无窗口模式；节点析构不会自动保存地图，保存必须通过上述 `scripts/save_s3_map.py` 或 `/rog_map/save_map` 服务显式触发。
+
 ### 物理/导航分进程启动
 
 ```bash
@@ -416,42 +472,12 @@ localization fusion 的内联参数包括 `odom_timeout_s=2.0`、`observation_ti
 
 同一节点的 `parameters` 列表按顺序加载，后者覆盖前者：
 
-1. `params_file`，默认根仓 `src/ats_sentry_bringup/params/node_params.yaml`（实车 profile）；
-2. `config/rmuc_2025_navigation.yaml`（安装后为 `share/ats_mujoco_sim/config/`），仅作用于
-   `ats_rog_map`、`ats_rog_map_adapter`、`minco_planner`、`ats_goal_manager`、`terrain_analysis_ext`；
-3. launch 内联字典（`use_sim_time`、topic 重绑定、`force_body_yaw_follow` 等）。
+1. `params_file`，默认根仓 `src/ats_sentry_bringup/params/node_params.yaml`（唯一正式算法参数权威，全链统一 `0.05 m` 分辨率与唯一 `OSQP v1.0.0 SQP-RTI` MPC）；
+2. `config/rmuc_2025_navigation.yaml`（已瘦身至 25 行），仅覆写 RMUC 通用高程窗口（`ats_rog_map` / `ats_rog_map_adapter.projection_min/max_height`）与按需开启的 `minco_planner` 调试话题；
+3. 场景叠层 `config/rmuc_2027_navigation.yaml`（18 行，仅覆写 2027 `projection_min_height: 0.48` 与 6 条隧道走廊矩形）或 `config/rmul_2027_navigation.yaml`（9 行，仅保留 RMUL 2 条隧道走廊矩形）；
+4. launch 内联字典（`use_sim_time`、topic 重绑定、`force_body_yaw_follow`、`spin_enabled`、`spin_rate` 等），launch 默认值统一读取自 `config/mujoco_launch_defaults.yaml`。
 
-`ats_swerve_mpc`、`cmd_vel_arbiter`、`terrain_analysis`、`small_gicp_relocalization` 不加载仿真
-profile。overlay 未写出的键沿用 `node_params.yaml`，两者都没写的键使用节点代码默认值。
-
-### 仿真 overlay 对 `minco_planner` 的改动
-
-下表列出当前根参数与 2025 overlay 合并后的值；2027 再叠加场景 profile。未列出的键以加载链和源码默认值为准。
-
-| 参数 | 实车生效值 | 仿真 overlay | 说明 |
-| :--- | :--- | :--- | :--- |
-| `footprint_length/width` | `0.581 / 0.571` | `0.581 / 0.571` | 使用实车长宽 |
-| `footprint_safety_margin` | `0.02` | `0.02` | 使用 2027 仿真每边余量 |
-| `obstacle_value_threshold` | `50` | `100` | 与 adapter `terrain_obstacle_value_threshold=100` 对齐 |
-| `jps_safe_distance` | `0.36` | `0.36` | 使用 2027 仿真配置；矩形足迹仍单独检查 |
-| `reference_speed/max_velocity` | `5.0 / 5.0` | `5.0 / 5.0` | 暂定上限，起点保护跟随 max_velocity |
-| `yaw_mode` | `clearance_aware` | `clearance_aware` | 显式写出，节点代码默认是 `goal_heading` |
-| `narrow_clearance_enter/exit` | `1.20 / 1.40` | `0.55 / 0.70` | 窄通道判定滞回 |
-| `yaw_tangent_symmetry_order` | 源码默认 `2` | `2` | 矩形足迹切线正反向等价 |
-| `yaw_rate_limit/yaw_acceleration_limit` | `3.0 / 2.0` | `3.0 / 2.0` | 与 MPC 角速度/角加速度上限一致 |
-| `yaw_tunnel_enabled/spin_enabled` | `true / true` | `true / true` | 本次用户明确授权同步 |
-| `wheel_speed_time_scaling_limit` | 未启用 | 未启用 | 保留后续用户决定 |
-| `escape_from_contact_enabled` | 源码默认 `false` | `true`（depth `0.05`） | 有界擦边接触，不代表物理零接触 |
-| `local_repair_enabled` | `false` | `true`（search_radius `0.35 -> 0.50`） | Local Collision Repair |
-| `retain_safe_reference_on_snapshot_change` | `true` | `true` | 新 snapshot 下剩余段仍过门禁则保留参考 |
-| `guide_smoothing_iterations` | 源码默认 `0` | `80` | 平滑不替代最终足迹门 |
-| `joint_center_clearance` | `0.54` | `0.55` | 软罚目标，与 JPS 硬门分层 |
-| `joint_footprint_clearance` | `0.03` | `0.15` | 软罚目标，不是门禁 |
-| `joint_footprint_edge_samples` | `1` | `4` | 每边采样点数 |
-| `joint_time_budget_ms` | `15.0` | `50.0` | 其余 `joint_*` 与实车相同 |
-
-同一 overlay 还启用有界接触逃逸、局部修复和引导平滑，修改 terrain 密度等场景参数。
-本轮只统一用户指定的几何、门高、开关和速度项，其他仿真特例继续独立保留；所有实车行为仍待验证。
+所有算法、统一 `0.05 m` 像素分辨率、`odom_layer`（`800 × 600`）、`jps_safe_distance=0.36`、`clearance_detour_ratio=1.5`、`max_acceleration/max_lateral_acceleration=2.0`、`local_repair_enabled=true`、`escape_from_contact_enabled=true`、`joint_time_budget_ms=8.0` 与 `ats_swerve_mpc`（`horizon=20, dt=0.13 s`）均已收敛至根仓 `node_params.yaml`，不再在仿真 overlay 中维护第二套算法参数。
 
 ## 导航目标与回归
 
@@ -520,7 +546,7 @@ emergency_stop=true -> /cmd_vel/selected=0 -> /motion_control=0
 | `/cmd_vel/selected` | `geometry_msgs/msg/Twist` | `cmd_vel_arbiter` -> `twist_to_motion_ctrl` | 手动优先；自动源须持有新鲜 `ExecutionCommand`；唯一 producer/bridge subscriber |
 | `/motion_control` | `manda_can_control/msg/MotionCtrl` | `twist_to_motion_ctrl` -> MuJoCo | 唯一底盘输入 |
 | `/planner/emergency_stop` | `std_msgs/msg/Bool` | Goal Manager -> MPC/MuJoCo | 急停 heartbeat |
-| `/swerve/telemetry` | `ats_navigation_interfaces/msg/SwerveTelemetry` | MuJoCo -> test/evaluator | 轮速、舵角、命令和 contact diagnostics |
+| `/swerve/telemetry` | `ats_navigation_interfaces/msg/SwerveTelemetry` | MuJoCo -> recorder/evaluator | 轮速、舵角、命令和 `mujoco_geom_normal_v1` 接触诊断 |
 | `/gimbal/yaw_status` | `ats_navigation_interfaces/msg/GimbalYawStatus` | MuJoCo -> Goal Manager/MPC | RELIABLE + TRANSIENT_LOCAL |
 | `/gimbal/yaw_authority_request` | `ats_navigation_interfaces/msg/YawAuthorityRequest` | Goal Manager -> MuJoCo | yaw authority 请求与确认链 |
 
@@ -639,22 +665,17 @@ rviz/mujoco_navigation.rviz
 
 Fixed Frame为`odom`，Orbit 3D视图。当前生效的默认显示如下；子显示虽保留Enabled，父组关闭时不会绘制，不能据子项勾选声称调试层默认全开。
 
-| 显示 | Topic/frame | 默认有效状态 |
+| 显示分组 / 项 | Topic / Frame | 默认有效状态 |
 | --- | --- | --- |
-| 车辆、定位箭头、TF | `/localization`、`/odometry`、独立truth、TF | 开 |
-| 当前帧注册点云 | `/registered_scan` | 开，Style=Points、Decay Time=0 |
-| 传感器坐标轴 | `front_mid360` | 开，随底盘转动 |
-| 原始LIO点云 | `/mujoco/livox_points` | 关，可手动启用 |
-| ROG原生occ/inf/unknown/ESDF | `/rog_map/*` | 父组关闭 |
-| 局部规划窗口、累计地图与 ROG Bounds | `/rog_map_adapter/viz/planning_grid`、`/rog_map/odom_layer`、`/rog_map/bounds` | 开 |
-| Static Map | `/map` | 关 |
-| 距离场与净空轮廓 | `/rog_map_adapter/viz/*` | 父组关闭 |
-| JPS、MINCO和MPC路径 | 对应path话题 | 父组关闭，可手动启用 |
-| 安全调试 | 快照/执行授权等 | 父组关闭 |
+| 定位（车模、定位/LIO/真值箭头、`/goal_pose`、TF、传感器轴） | `/localization`、`/odometry`、`/simulation/ground_truth/odometry`、`/goal_pose`、`front_mid360` | 开 |
+| 点云（当前帧注册点云） | `/registered_scan`（Style=Points、Decay Time=0） | 开 |
+| 原始 LIO 点云 / ROG 原生 3D 体素组 | `/mujoco/livox_points`、`/rog_map/{occ,inf_occ,unk,esdf,viz}` | 关，可手动启用 |
+| 局部规划窗口（栅格、累计 `odom` 层与 Bounds） | `/rog_map_adapter/viz/planning_grid`、`/rog_map/odom_layer`、`/rog_map/bounds` | 开（Static Map `/map` 默认关） |
+| 距离场（5 场零厚度彩虹 Flat Squares 与净空轮廓） | `/rog_map_adapter/viz/esdf_cloud`（建图模式异步渲染全局持久层）、`/rog_map_adapter/viz/clearance_contours` | 开 |
+| 路径（JPS、MINCO 参考、滚动锚点、MPC 参考与预测） | `/minco/raw_path`、`/minco/reference_path`、`/minco/rolling_anchor`、`/ats_swerve_mpc/{reference_horizon,predicted_path}` | 开（ESDF 引导调试线默认关） |
+| 安全（底盘矩形足迹与余量框） | `/viz/robot_footprint` | 开（`/traversability_*` 栅格默认关） |
 
-点云是当前观测；底盘转动时雷达轴和原始扫描转动，去畸变/注册后的静态环境留在odom中。默认关闭灰色体素与多层调试显示只改变绘制，不改变ROGMap三维滑窗或规划数值。`/rog_map_adapter/viz/*`仅在有订阅者时编码，规划链读取数值快照。
-
-11月16日仅验证RViz配置，没有现场动态观察；截图和日志不能替代车体/雷达旋转的实际画面验收。
+点云是当前观测；底盘转动时雷达轴和原始扫描转动，去畸变/注册后的静态环境留在 `odom` 中。`/rog_map_adapter/viz/*` 仅在有订阅者时编码，绝不替代数值规划快照。开窗 RViz/MuJoCo 画面尚未在本机非锁屏桌面完成动态观察，仍记为未验证。
 
 轻量 sim-only 配置（`/localization`、`/local_pointcloud`、`/perception/tof/points_merged`，Fixed Frame `map`）：
 
@@ -667,36 +688,24 @@ RViz 启动早期可能出现短暂 QoS 初始化 warning，应以最终 endpoin
 
 ## 验证结果与限制
 
-### 2027 历史证据（不替代当前最终套件）
+### 当前 2027 双阶段验证状态（2026-11-28 Wave 6B-2）
 
-旧文档记录53项pytest、3项yaw CTest及局部“tunnel_B误差0.0”；这些是当时的局部结果，原始完整闭环未在本次复现，不能当作当前LIO真实B往返、六隧道或5 m/s导航通过。当前真实B在路线第10–13点，第7个ramp_bridge不算B通过。11月16日新配置的43项仿真Python回归与空场d108诊断见[专项索引](../../../docs/nav_acceptance/20261116_profile_sensor_update.json)，导航d103/d107启动失败，当前T1/T2/T3/V1/F仍未通过。
+完整数据与逐项命令见根仓 [2027 最终测试方案](../../../docs/nav_acceptance/20261116_2027_final_test_plan.md) 与 [主报告](../../../docs/调研/无先验地图钻洞高速导航优化调研报告.md)：
 
-
-| 场景 | Domain | 结果 |
-| :--- | :--- | :--- |
-| Rectangle + RViz | `184` | 五段最大终点误差 `0.038681 m`；generation `313 -> 1328` |
-| Rectangle headless | `186` | 五段最大终点误差 `0.041613 m`；generation `309 -> 1264` |
-
-两例保留原 topic 名称，不能作为 `/cmd_vel/selected` 或键鼠闭环证据。两例当时均已验证：
-
-- 五段 ATS action 完成；
-- south/north 有非零 `vy` 横移；
-- `/cmd_vel_mpc` 与 `/motion_control` owner 唯一；
-- MINCO 离散 footprint collision sample 为 `0`；
-- 最终 `/cmd_vel_mpc`、`/motion_control` 和四轮 RPM 为 `0`；
-- telemetry `contact_violation_count=0`。
-
-旧文档还记录更早red_box及9项故障的急停/双零结果；其版本、profile、注入与证据范围不能自动迁移到当前2027。最后行为修改后须重新执行对应当前路线和独立故障矩阵。
+- **已验证（统一 `0.05 m` 终态二进制，无窗口，含 `mujoco_geom_normal_v1` 独立物理接触评估）**：
+  - Stage A（有图 `slam:=false`）：`B2` 动态绕行（`0.0037 m`）、`B1`（`0.0249 m`、真值峰值 `3.561 m/s`）、`V1`（`0.0151 m`、峰值 `3.148 m/s`）、`T1`（`13/13`、`0.0118 m`）及 `unknown`/`adapter_lease` 故障均 `contact=0`、`footprint_gate=0`、`hd/qp=0/0` 通过（此前 Wave 6A `0.1 m` 阶段 Stage A 全套 11/11 含 `T3 42/42` 亦曾全过）；
+  - Stage B（无先验 `slam:=true`）：`B1_mapless`（`36.85 m`、`0.0128 m`）、`obstacle_and_dynamic`（`3/3`、延迟 `p95=196.3 ms < 250 ms`、`dynamic_save=True`）、`--reload`（`0.0196 m`）、`small_10x10 --mapless --case no_path` 及 22 点建图巡航 Phase 1（`17/17`、`210.1 s`、`--reload 0.0143 m`）均 `contact=0` 通过。
+- **未通过 / 待收口（归入 Wave 6B-3 / 6C / 7）**：
+  - Stage A 5 cm `T2`/`T3` 接缝与侧偏零接触稳定复验、`no_path`/`unsafe`/`point_lio_restart` 3 项独立故障修复；
+  - Stage B 22 点巡航 Phase 2（WP 19/20）、`small_10x10 --mapless --case no_path` 耗时压回 `~1 s` 及完整 64 点 S3；
+  - `5 m/s` 高速上限与高速换轨、开窗 RViz/MuJoCo 视觉观察、P3 行为树全链集成与实车硬件联调。
 
 ### 不得越界的结论
 
-- `contact_violation_count=0` 只覆盖现有 MuJoCo contact evaluator，不等价于物理零碰撞；
-- 离散 footprint sample 为零不是连续 swept-volume 证明；
-- MuJoCo wheel/ground/contact 参数尚不能替代实车制动距离、摩擦、延迟和负载测量；
-- `PlanningMapSnapshot`已是活动数值地图契约；`PlannerCandidate`/digest式原子候选契约仍未在正式链端到端迁移，不能把两者混写成地图快照尚未接入；
-- HIL、抬轮测试、受限低速实车和代表性实车路线尚未执行；
-- 三套profile的尺寸、余量、车高门、速度和隧道yaw/spin已同步；local repair等能力仍有profile差异，不能概括为全部仿真功能在实车关闭，也不能由参数一致推导实车通过；
-- 包级 lint 仍可能受既有 copyright/flake8/pep257 债务影响，定向物理/地图测试需单列结果。
+- `mujoco_geom_normal_v1` 独立物理接触评估器已在仿真中按法向与 geom-pair 区分合法轮地接触与非法碰撞，但 MuJoCo 轮地摩擦、延迟和负载参数仍不能替代实车制动与硬件联调；
+- 离散自适应扫掠足迹门禁（`swept_min_corner_step_m=0.01 m`）仍属高精度采样检查，不等价于解析连续体证明；
+- 无窗口实测通过不代表开窗 GUI 渲染、实时率（RTF）或桌面显示交互已验证；
+- HIL、抬轮测试、受限低速实车和双 yaw 云台现场标定尚未执行，配置与仿真通过不代表实车验收通过。
 
 ## 故障排查
 
@@ -713,28 +722,40 @@ RViz 启动早期可能出现短暂 QoS 初始化 warning，应以最终 endpoin
 ```text
 ats_mujoco_sim/
 ├── ats_mujoco_sim/
-│   ├── sim_node.py                 # MuJoCo ROS 2 主节点（含 LiDAR/ToF 发布）
-│   ├── kinematics.py               # 四舵轮运动学、限幅和接触判据
+│   ├── sim_node.py                 # MuJoCo ROS 2 主节点（含 LiDAR/ToF 发布与锁外视图同步）
+│   ├── sim_drive_telemetry.py      # 有限界舵角控制、四轮命令与 telemetry 发布
+│   ├── sim_assets_obstacles.py     # 场景资产、动态障碍与碰撞箱辅助
+│   ├── kinematics.py               # 四舵轮运动学、限幅和 mujoco_geom_normal_v1 接触判据
+│   ├── launch_args.py              # mujoco_launch_defaults.yaml 加载与按 profile 合并
+│   ├── wait_nav_ready.py           # 建图巡航行为树事件驱动稳定就绪门控
+│   ├── lidar_mount.py / lio_launch.py  # Mid360 安装外参单源与 LIO 节点编排
 │   ├── static_map_publisher.py     # durable static map
 │   ├── twist_to_motion_ctrl.py     # Twist -> MotionCtrl bridge
 │   ├── dynamic_obstacles.py        # 动态障碍场景逻辑
 │   ├── runtime_fault_state.py      # 运行期故障状态
-│   ├── terrain_assets.py           # 地形/地图/manifest 生成
-│   └── rmuc_*.py                   # RMUC heightfield、墙体和导航图工具
-├── mujoco_lidar/                   # CPU/JAX/Taichi LiDAR backend、扫描模式、multiray 兼容层
+│   └── rmuc_*.py                   # RMUC heightfield、顶板/悬空板、墙体和导航图工具
+├── mujoco_lidar/                   # CPU(Embree)/JAX/Taichi LiDAR backend、扫描模式
 ├── config/
-│   ├── rmuc_2025_navigation.yaml   # RMUC 仿真参数 overlay
+│   ├── mujoco_launch_defaults.yaml # 5 份 MuJoCo launch 默认参数权威 YAML
+│   ├── rmuc_2025_navigation.yaml   # RMUC 通用高程窗口与按需调试叠层（25 行）
+│   ├── rmuc_2027_navigation.yaml   # RMUC 2027 隧道走廊叠层（18 行）
+│   ├── rmul_2027_navigation.yaml   # RMUL 2027 隧道走廊叠层（9 行）
+│   ├── rmuc_2027_mapping_cruise_waypoints.csv          # 17 点顺时针全场建图航线
+│   ├── rmuc_2027_mapping_then_nav_test_waypoints.csv   # 22 点一键连跑航线
+│   ├── rmuc_2027_fullmap_nav_test_waypoints.csv        # 5 点跨场全图导航测试航线
+│   ├── s3_mapping_routes.yaml / tunnels_2027.yaml / passages_2027.yaml
 │   └── random_map.yaml             # planner_mujoco 随机地形配置
 ├── launch/
 │   ├── ats_mujoco_sim.launch.py    # 物理与传感器底层入口
-│   ├── rmuc_2025_mujoco.launch.py  # 正式 Nav2-free 闭环
+│   ├── rmuc_2027_mujoco.launch.py  # 正式 RMUC 2027 Nav2-free 闭环与建图巡航入口
+│   ├── rmuc_2025_mujoco.launch.py  # 公共导航编排（被 2027/RMUL 复用）
+│   ├── rmul_2027_mujoco.launch.py  # RMUL 2027 3V3 场景入口
 │   ├── rmuc_2025_physics.launch.py / rmuc_2025_navigation_stack.launch.py
-│   ├── rmuc_2026_mujoco.launch.py / mujoco_navigation.launch.py  # 转发到 rmuc_2025
+│   ├── rmuc_2026_mujoco.launch.py / mujoco_navigation.launch.py  # 兼容转发
 │   └── planner_mujoco.launch.py    # 随机地形 + 纯物理仿真
-├── models/                         # chassis、RMUC 2025/2026 scene、mesh、heightfield
-├── maps/                           # RMUC 2026 ROS occupancy map
-├── rviz/                           # 完整导航与 sim-only RViz
-├── test/                           # static map、物理、LiDAR、场景、复位、SIGINT 等测试
+├── models/                         # chassis、RMUC 2025/2027、RMUL 2027 mesh/heightfield/roof_boxes
+├── maps/                           # 历史 RMUC 2026 ROS occupancy map
+├── rviz/                           # mujoco_navigation.rviz（完整导航）与 mujoco_sim_observe.rviz
 ├── package.xml
 └── setup.py
 ```
