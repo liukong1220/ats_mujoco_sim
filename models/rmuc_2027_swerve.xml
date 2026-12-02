@@ -35,7 +35,8 @@
       terrain uses a native float hfield plus recursively fitted roof boxes.
       PNG is a preview only (8-bit full-height samples lose 15 mm precision).
       Generate an official-mesh audit first, then run the root scripts
-      decimate_stl_by_clustering.py and generate_rmuc_2027_overhangs.py.
+      decimate_stl_by_clustering.py and generate_rmuc_2027_overhangs.py
+      (it also writes rmuc_2027_perimeter.xml).
       Reproduction commands and asset identities are in report section 9.9.
       No positive cavity-fill threshold is assumed: every validated air layer
       is preserved, including low lips and D4. Unresolved columns retain solid
@@ -205,6 +206,8 @@
       <site name="imu_site" pos="0 0 0.095" size="0.015" rgba="0.1 0.8 0.4 1"/>
     </body>
     <include file="rmuc_2027_roof_boxes.xml"/>
+    <!-- Rule book 4.1 perimeter barrier (2.4 m above the battlefield floor), visible to LiDAR. -->
+    <include file="rmuc_2027_perimeter.xml"/>
   </worldbody>
 
   <contact>
