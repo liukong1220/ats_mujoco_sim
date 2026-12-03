@@ -45,6 +45,8 @@ def generate_launch_description():
     truth_rate_hz = LaunchConfiguration("truth_rate_hz")
     command_timeout = LaunchConfiguration("command_timeout")
     freeze_motion = LaunchConfiguration("freeze_motion")
+    chassis_type = LaunchConfiguration("chassis_type")
+    swerve_slip_ring_continuous = LaunchConfiguration("swerve_slip_ring_continuous")
     wheel_radius = LaunchConfiguration("wheel_radius")
     max_wheel_speed = LaunchConfiguration("max_wheel_speed")
     max_wheel_acceleration = LaunchConfiguration("max_wheel_acceleration")
@@ -182,10 +184,12 @@ def generate_launch_description():
             default_value="false",
             description="Hold the simulated chassis while keeping sensors and localization active.",
         ),
+        DeclareLaunchArgument("chassis_type", default_value="swerve"),
+        DeclareLaunchArgument("swerve_slip_ring_continuous", default_value="true"),
         DeclareLaunchArgument("wheel_radius", default_value="0.0425"),
-        DeclareLaunchArgument("max_wheel_speed", default_value="5.0"),
-        DeclareLaunchArgument("max_wheel_acceleration", default_value="2.0"),
-        DeclareLaunchArgument("max_steer_rate", default_value="10.4719755"),
+        DeclareLaunchArgument("max_wheel_speed", default_value="3.0"),
+        DeclareLaunchArgument("max_wheel_acceleration", default_value="16.0"),
+        DeclareLaunchArgument("max_steer_rate", default_value="13.0"),
         DeclareLaunchArgument(
             "emergency_stop_topic", default_value="/planner/emergency_stop"
         ),
@@ -283,6 +287,8 @@ def generate_launch_description():
                 "truth_rate_hz": truth_rate_hz,
                 "command_timeout": command_timeout,
                 "freeze_motion": freeze_motion,
+                "chassis_type": chassis_type,
+                "swerve_slip_ring_continuous": swerve_slip_ring_continuous,
                 "wheel_radius": wheel_radius,
                 "max_wheel_speed": max_wheel_speed,
                 "max_wheel_acceleration": max_wheel_acceleration,

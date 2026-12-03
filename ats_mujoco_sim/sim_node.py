@@ -65,9 +65,11 @@ class SwerveMujocoSim(
         self.declare_parameter("enable_test_obstacle_fixture", False,
                                ParameterDescriptor(read_only=True))
         self.declare_parameter("test_obstacle_position", [2.0, 0.0, -10.0])
+        self.declare_parameter("chassis_type", "swerve")
+        self.declare_parameter("swerve_slip_ring_continuous", True)
         self.declare_parameter("wheel_radius", WHEEL_RADIUS_M)
         self.declare_parameter("max_wheel_speed", MAX_WHEEL_SPEED_MPS)
-        self.declare_parameter("max_wheel_acceleration", 2.0)
+        self.declare_parameter("max_wheel_acceleration", 16.0)
         self.declare_parameter("max_steer_rate", MAX_STEER_RATE_RADPS)
         self.declare_parameter("emergency_stop_topic", "/planner/emergency_stop")
         self.declare_parameter("swerve_telemetry_topic", "/swerve/telemetry")
@@ -193,6 +195,15 @@ class SwerveMujocoSim(
         self.declare_parameter("lidar_mount_tilt_direction", "front")
         self.declare_parameter("lidar_mount_tilt_deg", 30.0)
 
+        self.chassis_type = str(
+            self.get_parameter("chassis_type").value
+        ).strip().lower()
+        if self.chassis_type not in ("swerve", "omni_x"):
+            raise ValueError(f"chassis_type must be 'swerve' or 'omni_x', got {self.chassis_type!r}")
+        self.is_omni_x = self.chassis_type == "omni_x"
+        self.swerve_slip_ring_continuous = self._get_bool_parameter(
+            "swerve_slip_ring_continuous"
+        )
         self.localization_source = str(
             self.get_parameter("localization_source").value
         ).lower()
@@ -202,14 +213,26 @@ class SwerveMujocoSim(
         self.lidar_mount_preset = str(
             self.get_parameter("lidar_mount_preset").value
         ).lower()
-        if self.lidar_mount_preset not in ("legacy_gimbal", "chassis"):
-            raise ValueError("lidar_mount_preset must be 'legacy_gimbal' or 'chassis'")
+        if self.lidar_mount_preset not in ("legacy_gimbal", "chassis", "omni_x_right"):
+            raise ValueError(
+                "lidar_mount_preset must be 'legacy_gimbal', 'chassis', or 'omni_x_right'"
+            )
         tilt_direction = str(
             self.get_parameter("lidar_mount_tilt_direction").value
         ).lower()
         if tilt_direction not in TILT_DIRECTIONS:
             raise ValueError(f"lidar_mount_tilt_direction must be one of {TILT_DIRECTIONS}")
-        if self.lidar_mount_preset == "chassis":
+        if self.lidar_mount_preset == "omni_x_right":
+            self.lidar_mount_pose = omni_x_right_mount(
+                x=float(self.get_parameter("lidar_mount_x").value),
+                y=float(self.get_parameter("lidar_mount_y").value),
+                height_above_ground=float(
+                    self.get_parameter("lidar_mount_height").value
+                ),
+                tilt_deg=float(self.get_parameter("lidar_mount_tilt_deg").value),
+                body_height=float(self.get_parameter("base_footprint_height").value),
+            )
+        elif self.lidar_mount_preset == "chassis":
             self.lidar_mount_pose = chassis_mount(
                 x=float(self.get_parameter("lidar_mount_x").value),
                 y=float(self.get_parameter("lidar_mount_y").value),
@@ -394,17 +417,28 @@ class SwerveMujocoSim(
         self.tof_process_dead_warned = False
         self.last_viewer_sync_time = 0.0
 
-        self.steer_actuator_ids = self._name_ids(STEER_ACTUATORS, "actuator")
         self.wheel_actuator_ids = self._name_ids(WHEEL_ACTUATORS, "actuator")
         if self.max_wheel_speed > 0.0:
             configure_wheel_speed_limit(
                 self.model, WHEEL_ACTUATORS.values(), self.max_wheel_speed, self.wheel_radius
             )
-        self.steer_joint_ids = self._name_ids(STEER_JOINTS, "joint")
+        self.wheel_joint_ids = self._name_ids(WHEEL_JOINTS, "joint")
+        if self.is_omni_x:
+            self.steer_actuator_ids = {}
+            self.steer_joint_ids = {}
+            self.last_steer_angles = dict(OMNI_X_DRIVE_ANGLES_RAD)
+        else:
+            self.steer_actuator_ids = self._name_ids(STEER_ACTUATORS, "actuator")
+            self.steer_joint_ids = self._name_ids(STEER_JOINTS, "joint")
+            if self.swerve_slip_ring_continuous:
+                # Slip-ring swerve modules rotate continuously without +/-pi endstops.
+                for name in WHEEL_ORDER:
+                    self.model.jnt_limited[self.steer_joint_ids[name]] = 0
+                    self.model.actuator_ctrllimited[self.steer_actuator_ids[name]] = 0
+                    self.model.actuator_ctrlrange[self.steer_actuator_ids[name]] = (0.0, 0.0)
         # Wheel centres of the model that was actually loaded; the kinematics must use the same
         # geometry as the physics or a commanded yaw rate is realised scaled by the radius ratio.
-        self.wheel_positions = wheel_positions_from_model(self.model)
-        self.wheel_joint_ids = self._name_ids(WHEEL_JOINTS, "joint")
+        self.wheel_positions = wheel_positions_from_model(self.model, self.chassis_type)
         self.base_body_id = self._body_id(self.base_frame_id)
         self.robot_body_ids = self._descendant_body_ids(self.base_body_id)
         self.robot_geom_ids = {
@@ -412,10 +446,23 @@ class SwerveMujocoSim(
             for geom_id in range(self.model.ngeom)
             if int(self.model.geom_bodyid[geom_id]) in self.robot_body_ids
         }
-        self.wheel_geom_ids = {
-            self._geom_id(f"{name}_wheel")
-            for name in ("front_left", "rear_left", "front_right", "rear_right")
-        }
+        self.wheel_hub_body_by_geom = {}
+        if self.is_omni_x:
+            self.wheel_geom_ids = set()
+            for prefix in ("front_left", "rear_left", "front_right", "rear_right"):
+                hub_body_id = self._body_id(f"{prefix}_wheel_link")
+                wheel_bodies = self._descendant_body_ids(hub_body_id)
+                for geom_id in range(self.model.ngeom):
+                    if int(self.model.geom_bodyid[geom_id]) in wheel_bodies:
+                        self.wheel_geom_ids.add(geom_id)
+                        self.wheel_hub_body_by_geom[geom_id] = hub_body_id
+        else:
+            self.wheel_geom_ids = {
+                self._geom_id(f"{name}_wheel")
+                for name in ("front_left", "rear_left", "front_right", "rear_right")
+            }
+            for geom_id in self.wheel_geom_ids:
+                self.wheel_hub_body_by_geom[geom_id] = int(self.model.geom_bodyid[geom_id])
         self.ground_geom_ids = self._ground_geom_ids()
         self.geom_names = [
             mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, geom_id) or f"geom_{geom_id}"

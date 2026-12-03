@@ -90,15 +90,47 @@ def generate_launch_description() -> LaunchDescription:
         ]
 
     d = DEFAULTS_2027
+    chassis_type = LaunchConfiguration("chassis_type")
+    omni_lio_defaults = {
+        "lidar_mount_preset": "omni_x_right",
+        "lidar_mount_x": "-0.026",
+        "lidar_mount_y": "-0.148",
+        "lidar_mount_height": "0.212",
+        "lidar_mount_tilt_direction": "right",
+        "lidar_mount_tilt_deg": "45.0",
+    }
+    lio_arg_decls = []
+    for n, v in LIO_ARGUMENTS_2027.items():
+        if n in omni_lio_defaults:
+            lio_arg_decls.append(DeclareLaunchArgument(
+                n,
+                default_value=PythonExpression([
+                    f"'{omni_lio_defaults[n]}' if '", chassis_type,
+                    f"'.lower() == 'omni_x' else '{v}'"
+                ]),
+            ))
+        else:
+            lio_arg_decls.append(DeclareLaunchArgument(n, default_value=v))
     return LaunchDescription([
-        DeclareLaunchArgument("model_file", default_value=d["model_file"]),
+        DeclareLaunchArgument(
+            "chassis_type",
+            default_value=d["chassis_type"],
+            description="Chassis kinematics profile: 'swerve' (default) or 'omni_x'.",
+        ),
+        DeclareLaunchArgument(
+            "model_file",
+            default_value=PythonExpression([
+                "'rmuc_2027_omni.xml' if '", chassis_type,
+                f"'.lower() == 'omni_x' else '{d['model_file']}'"
+            ]),
+        ),
         DeclareLaunchArgument("map_yaml_file", default_value=PathJoinSubstitution(
             [bringup_share, "map", d["map_yaml_name"]])),
         DeclareLaunchArgument("prior_pcd_file", default_value=PathJoinSubstitution(
             [bringup_share, "pcd", d["prior_pcd_name"]])),
         DeclareLaunchArgument("scene_navigation_profile", default_value=PathJoinSubstitution(
             [share, "config", d["scene_navigation_profile_name"]])),
-        *[DeclareLaunchArgument(n, default_value=v) for n, v in LIO_ARGUMENTS_2027.items()],
+        *lio_arg_decls,
         DeclareLaunchArgument("lio_lease_wall_scale", default_value=d["lio_lease_wall_scale"]),
         DeclareLaunchArgument("sim_rate_hz", default_value=d["sim_rate_hz"]),
         DeclareLaunchArgument("lidar_rate_hz", default_value=d["lidar_rate_hz"]),
@@ -149,6 +181,7 @@ def generate_launch_description() -> LaunchDescription:
                 PathJoinSubstitution([share, "launch", "rmuc_2025_mujoco.launch.py"])
             ),
             launch_arguments={
+                "chassis_type": chassis_type,
                 "model_file": LaunchConfiguration("model_file"),
                 "map_yaml_file": IfElseSubstitution(slam, "", LaunchConfiguration("map_yaml_file")),
                 "prior_pcd_file": IfElseSubstitution(slam, "", LaunchConfiguration("prior_pcd_file")),

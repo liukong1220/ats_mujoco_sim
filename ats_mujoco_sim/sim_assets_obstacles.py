@@ -87,7 +87,7 @@ class SimAssetsAndObstaclesMixin:
         """按启动参数生成临时 MuJoCo 场景，避免修改受版本控制的模型。"""
         source_model_path = Path(source_model_path).expanduser()
         remove_walls = not self._get_bool_parameter("enable_static_walls")
-        apply_mount = self.lidar_mount_preset == "chassis"
+        apply_mount = self.lidar_mount_preset in ("chassis", "omni_x_right")
         if not remove_walls and not apply_mount:
             return source_model_path
 
@@ -458,12 +458,19 @@ class SimAssetsAndObstaclesMixin:
         self.data.qpos[self.free_qpos_addr + 3:self.free_qpos_addr + 7] = orientation
         self.data.qvel[self.free_dof_addr:self.free_dof_addr + 6] = 0.0
         for name in WHEEL_ORDER:
-            steer_dof = self.model.jnt_dofadr[self.steer_joint_ids[name]]
+            if not self.is_omni_x:
+                steer_dof = self.model.jnt_dofadr[self.steer_joint_ids[name]]
+                self.data.qvel[steer_dof] = 0.0
+                self.data.ctrl[self.steer_actuator_ids[name]] = 0.0
             wheel_dof = self.model.jnt_dofadr[self.wheel_joint_ids[name]]
-            self.data.qvel[steer_dof] = 0.0
             self.data.qvel[wheel_dof] = 0.0
-            self.data.ctrl[self.steer_actuator_ids[name]] = 0.0
             self.data.ctrl[self.wheel_actuator_ids[name]] = 0.0
+        if self.is_omni_x:
+            # Zero passive omni roller hinge velocities as well on pose reset.
+            for jid in range(self.model.njnt):
+                if jid != self.free_joint_id:
+                    dof = self.model.jnt_dofadr[jid]
+                    self.data.qvel[dof] = 0.0
 
         self.motion_cmd = ChassisCommand()
         self.effective_motion_cmd = ChassisCommand()
@@ -475,12 +482,15 @@ class SimAssetsAndObstaclesMixin:
         self.last_speed_time = 0.0
         self.hard_stop_requested = self.freeze_motion or self.emergency_stop_active
         mujoco.mj_forward(self.model, self.data)
-        self.last_steer_angles = {
-            name: float(
-                self.data.qpos[self.model.jnt_qposadr[self.steer_joint_ids[name]]]
-            )
-            for name in WHEEL_ORDER
-        }
+        if self.is_omni_x:
+            self.last_steer_angles = dict(OMNI_X_DRIVE_ANGLES_RAD)
+        else:
+            self.last_steer_angles = {
+                name: float(
+                    self.data.qpos[self.model.jnt_qposadr[self.steer_joint_ids[name]]]
+                )
+                for name in WHEEL_ORDER
+            }
         self.current_targets = [
             WheelTarget(name, self.last_steer_angles[name], 0.0)
             for name in WHEEL_ORDER

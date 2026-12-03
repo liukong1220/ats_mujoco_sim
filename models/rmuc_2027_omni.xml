@@ -1,0 +1,529 @@
+<mujoco model="rmuc_2027_omni">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+
+  <asset>
+    <material name="grid" rgba="0.18 0.19 0.19 1"
+              reflectance="0.08" specular="0.05"/>
+    <material name="body_blue" rgba="0.08 0.24 0.42 1"/>
+    <material name="body_dark" rgba="0.05 0.07 0.09 1"/>
+    <material name="gimbal_dark" rgba="0.07 0.075 0.08 1"/>
+    <material name="module_metal" rgba="0.48 0.52 0.55 1"/>
+    <material name="wheel_rubber" rgba="0.02 0.02 0.018 1"/>
+    <material name="front_marker" rgba="0.9 0.1 0.08 1"/>
+    <material name="lidar_black" rgba="0.02 0.025 0.03 1"/>
+    <material name="lidar_window" rgba="0.05 0.8 0.95 0.55"/>
+    <material name="tof_body" rgba="0.04 0.04 0.045 1"/>
+    <material name="tof_window" rgba="0.9 0.75 0.08 0.65"/>
+    <material name="rmuc_2027_field" rgba="0.58 0.58 0.55 1"
+              reflectance="0.0" specular="0.05" shininess="0.0"
+              emission="0.08"/>
+    <mesh name="mid360_mesh" file="meshes/mid360.obj"/>
+    <hfield name="rmuc_2027_field_hfield" size="13.99 7.99 3.162 0.030"
+            file="rmuc_2027_height.bin"/>
+    <mesh name="rmuc_2027_field_stl" file="meshes/rmuc_2027.obj"/>
+  </asset>
+
+  <default>
+    <joint damping="0.02" armature="0.002"/>
+    <geom friction="3 0.02 0.005" condim="3" margin="0.001"/>
+    <default class="suspension_joint">
+      <joint type="slide" axis="0 0 1" range="-0.010 0.010" stiffness="8000" damping="220" springref="-0.00546" armature="0.001"/>
+    </default>
+    <default class="wheel_joint">
+      <joint type="hinge" axis="0 1 0" damping="0.005" armature="0.004"/>
+    </default>
+    <default class="omni_roller_joint">
+      <joint type="hinge" axis="0 0 1" damping="0.00002" armature="0.00005"/>
+    </default>
+    <default class="omni_roller_geom">
+      <geom type="capsule" size="0.0110 0.0080" mass="0.012"
+            material="wheel_rubber" friction="1.8 0.002 0.0005"
+            condim="3" contype="2" conaffinity="1" priority="1" group="0" solref="0.015 1.0" solimp="0.8 0.95 0.002"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="sun" directional="true" pos="14 8 8"
+           dir="-0.3 -0.4 -1"/>
+    <geom name="floor" type="plane" pos="14 8 -0.030"
+          size="15.0 9.0 0.05"
+          material="grid" contype="0" conaffinity="0"/>
+    <geom name="rmuc_2027_field_visual" type="mesh" mesh="rmuc_2027_field_stl"
+          pos="0 0 0" material="rmuc_2027_field"
+          contype="0" conaffinity="0" group="2"/>
+    <geom name="rmuc_2027_field" type="hfield" hfield="rmuc_2027_field_hfield"
+          pos="14 8 0" rgba="0.58 0.58 0.55 0"
+          condim="3" friction="1.2 0.08 0.02"
+          contype="1" conaffinity="1" group="3"/>
+    <!--
+      45-deg X-type 4-omni-wheel sentinel (chassis_type:=omni_x).
+      Octagon footprint 0.584 x 0.584 m (circumradius 0.3354 m), 151 mm omni wheels (R=0.0755 m),
+      wheel centres (+-0.1926, +-0.1901) m, total mass 20 kg, folded tunnel height <= 0.242 m.
+      Single-yaw gimbal with single right-side 45-deg outward-tilted Mid360.
+    -->
+    <body name="base_link" pos="0 0 0.18">
+      <freejoint/>
+      <!-- 18 kg chassis/gimbal + 4 x 0.5 kg omni wheels = 20 kg total; CoG ~0.10 m above ground. -->
+      <inertial pos="0 0 -0.0755" mass="17.8"
+                diaginertia="0.64 0.64 1.05"/>
+
+      <!-- Visual octagon footprint envelope (0.584 x 0.584 m, top 0.242 m above ground). -->
+      <geom name="base_size_envelope" type="box" pos="0 0 0.012"
+            size="0.292 0.165 0.050"
+            rgba="0.1 0.4 0.7 0.12" contype="0" conaffinity="0"
+            group="0"/>
+      <!-- Octagon collision envelope: 0.584 x 0.584 m flat-to-flat, 0.3354 m circumradius, top 0.242 m. -->
+      <geom name="base_collision_x" type="box" pos="0 0 0.012"
+            size="0.292 0.165 0.050"
+            rgba="0.1 0.4 0.7 0.0" contype="1" conaffinity="1"
+            group="3"/>
+      <geom name="base_collision_y" type="box" pos="0 0 0.012"
+            size="0.165 0.292 0.050"
+            rgba="0.1 0.4 0.7 0.0" contype="1" conaffinity="1"
+            group="3"/>
+      <geom name="base_collision_diag" type="box" pos="0 0 0.012"
+            size="0.2065 0.2065 0.050" quat="0.9238795325 0 0 0.3826834324"
+            rgba="0.1 0.4 0.7 0.0" contype="1" conaffinity="1"
+            group="3"/>
+      <geom name="chassis_body_x" type="box" pos="0 0 -0.040"
+            size="0.292 0.165 0.040" material="body_blue"
+            contype="0" conaffinity="0" group="0"/>
+      <geom name="chassis_body_y" type="box" pos="0 0 -0.040"
+            size="0.165 0.292 0.040" material="body_blue"
+            contype="0" conaffinity="0" group="0"/>
+      <geom name="gimbal_body" type="box" pos="0 0 0.031"
+            size="0.110 0.110 0.031" material="gimbal_dark"
+            contype="0" conaffinity="0" group="0"/>
+      <geom name="gimbal_yaw_ring" type="cylinder" pos="0 0 0.008"
+            size="0.125 0.008" material="module_metal"
+            contype="0" conaffinity="0" group="0"/>
+      <geom name="front_marker" type="box" pos="0.285 0 -0.025"
+            size="0.006 0.155 0.040" material="front_marker"
+            contype="0" conaffinity="0" group="0"/>
+
+      <!-- Single right-side Mid360 tilted 45 deg outward: (-0.026, -0.148, 0.212-0.18=0.032), roll=+45 deg. -->
+      <body name="lidar_link" pos="-0.026 -0.148 0.032"
+            quat="0.9238795325 0.3826834324 0 0">
+        <geom name="mid360_visual" type="mesh" mesh="mid360_mesh"
+              quat="0 0 0 1" material="lidar_black"
+              density="0" contype="0" conaffinity="0" group="3"/>
+        <site name="lidar_site" pos="0 0 0"
+              size="0.006" rgba="0.05 0.9 1 1"/>
+        <site name="lidar_raycast_site" pos="0 0 0.030"
+              size="0.004" rgba="1 0.25 0.05 1"/>
+        <site name="mid360_imu_site" pos="0.011 0.02329 -0.04412"
+              size="0.004" rgba="0.2 1 0.3 1"/>
+      </body>
+
+      <body name="left_tof_link" pos="0 0.276 0.040">
+        <geom name="left_tof_body" type="box" size="0.015625 0.007675 0.004390"
+              material="tof_body" density="0" contype="0" conaffinity="0"
+              group="0"/>
+        <geom name="left_tof_window" type="box" pos="0 0.008175 0"
+              size="0.012000 0.000500 0.003200" material="tof_window"
+              density="0" contype="0" conaffinity="0" group="0"/>
+        <site name="left_tof_site" pos="0 0.008675 0"
+              quat="0.7071068 0 0 0.7071068" size="0.004" rgba="0.9 0.8 0.1 1"/>
+      </body>
+
+      <body name="right_tof_link" pos="0 -0.276 0.040">
+        <geom name="right_tof_body" type="box" size="0.015625 0.007675 0.004390"
+              material="tof_body" density="0" contype="0" conaffinity="0"
+              group="0"/>
+        <geom name="right_tof_window" type="box" pos="0 -0.008175 0"
+              size="0.012000 0.000500 0.003200" material="tof_window"
+              density="0" contype="0" conaffinity="0" group="0"/>
+        <site name="right_tof_site" pos="0 -0.008675 0"
+              quat="0.7071068 0 0 -0.7071068" size="0.004" rgba="0.9 0.8 0.1 1"/>
+      </body>
+
+      <body name="front_left_mount_link" pos="0.1926 0.1901 -0.1045" quat="0.382683 0 0 0.923880">
+        <inertial pos="0 0 0" mass="0.05" diaginertia="0.0002 0.0002 0.0002"/>
+        <joint name="front_left_susp_joint" class="suspension_joint"/>
+        <body name="front_left_wheel_link">
+          <joint name="front_left_wheel_joint" class="wheel_joint"/>
+          <geom name="front_left_wheel_hub" type="cylinder" size="0.055 0.016" quat="0.7071068 0.7071068 0 0" material="module_metal" mass="0.308" contype="0" conaffinity="0" group="0"/>
+          <body name="front_left_r0" pos="0.06450 0.00900 0.00000" quat="1.000000 0 -0.000000 0">
+            <joint name="front_left_rj0" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r0" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r1" pos="0.05959 -0.00900 0.02468" quat="0.980785 0 -0.195090 0">
+            <joint name="front_left_rj1" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r1" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r2" pos="0.04561 0.00900 0.04561" quat="0.923880 0 -0.382683 0">
+            <joint name="front_left_rj2" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r2" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r3" pos="0.02468 -0.00900 0.05959" quat="0.831470 0 -0.555570 0">
+            <joint name="front_left_rj3" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r3" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r4" pos="0.00000 0.00900 0.06450" quat="0.707107 0 -0.707107 0">
+            <joint name="front_left_rj4" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r4" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r5" pos="-0.02468 -0.00900 0.05959" quat="0.555570 0 -0.831470 0">
+            <joint name="front_left_rj5" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r5" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r6" pos="-0.04561 0.00900 0.04561" quat="0.382683 0 -0.923880 0">
+            <joint name="front_left_rj6" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r6" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r7" pos="-0.05959 -0.00900 0.02468" quat="0.195090 0 -0.980785 0">
+            <joint name="front_left_rj7" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r7" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r8" pos="-0.06450 0.00900 0.00000" quat="0.000000 0 -1.000000 0">
+            <joint name="front_left_rj8" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r8" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r9" pos="-0.05959 -0.00900 -0.02468" quat="-0.195090 0 -0.980785 0">
+            <joint name="front_left_rj9" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r9" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r10" pos="-0.04561 0.00900 -0.04561" quat="-0.382683 0 -0.923880 0">
+            <joint name="front_left_rj10" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r10" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r11" pos="-0.02468 -0.00900 -0.05959" quat="-0.555570 0 -0.831470 0">
+            <joint name="front_left_rj11" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r11" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r12" pos="-0.00000 0.00900 -0.06450" quat="-0.707107 0 -0.707107 0">
+            <joint name="front_left_rj12" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r12" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r13" pos="0.02468 -0.00900 -0.05959" quat="-0.831470 0 -0.555570 0">
+            <joint name="front_left_rj13" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r13" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r14" pos="0.04561 0.00900 -0.04561" quat="-0.923880 0 -0.382683 0">
+            <joint name="front_left_rj14" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r14" class="omni_roller_geom"/>
+          </body>
+          <body name="front_left_r15" pos="0.05959 -0.00900 -0.02468" quat="-0.980785 0 -0.195090 0">
+            <joint name="front_left_rj15" class="omni_roller_joint"/>
+            <geom name="front_left_wheel_r15" class="omni_roller_geom"/>
+          </body>
+        </body>
+      </body>
+      <body name="front_right_mount_link" pos="0.1926 -0.1901 -0.1045" quat="0.923880 0 0 0.382683">
+        <inertial pos="0 0 0" mass="0.05" diaginertia="0.0002 0.0002 0.0002"/>
+        <joint name="front_right_susp_joint" class="suspension_joint"/>
+        <body name="front_right_wheel_link">
+          <joint name="front_right_wheel_joint" class="wheel_joint"/>
+          <geom name="front_right_wheel_hub" type="cylinder" size="0.055 0.016" quat="0.7071068 0.7071068 0 0" material="module_metal" mass="0.308" contype="0" conaffinity="0" group="0"/>
+          <body name="front_right_r0" pos="0.06450 0.00900 0.00000" quat="1.000000 0 -0.000000 0">
+            <joint name="front_right_rj0" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r0" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r1" pos="0.05959 -0.00900 0.02468" quat="0.980785 0 -0.195090 0">
+            <joint name="front_right_rj1" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r1" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r2" pos="0.04561 0.00900 0.04561" quat="0.923880 0 -0.382683 0">
+            <joint name="front_right_rj2" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r2" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r3" pos="0.02468 -0.00900 0.05959" quat="0.831470 0 -0.555570 0">
+            <joint name="front_right_rj3" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r3" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r4" pos="0.00000 0.00900 0.06450" quat="0.707107 0 -0.707107 0">
+            <joint name="front_right_rj4" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r4" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r5" pos="-0.02468 -0.00900 0.05959" quat="0.555570 0 -0.831470 0">
+            <joint name="front_right_rj5" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r5" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r6" pos="-0.04561 0.00900 0.04561" quat="0.382683 0 -0.923880 0">
+            <joint name="front_right_rj6" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r6" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r7" pos="-0.05959 -0.00900 0.02468" quat="0.195090 0 -0.980785 0">
+            <joint name="front_right_rj7" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r7" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r8" pos="-0.06450 0.00900 0.00000" quat="0.000000 0 -1.000000 0">
+            <joint name="front_right_rj8" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r8" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r9" pos="-0.05959 -0.00900 -0.02468" quat="-0.195090 0 -0.980785 0">
+            <joint name="front_right_rj9" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r9" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r10" pos="-0.04561 0.00900 -0.04561" quat="-0.382683 0 -0.923880 0">
+            <joint name="front_right_rj10" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r10" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r11" pos="-0.02468 -0.00900 -0.05959" quat="-0.555570 0 -0.831470 0">
+            <joint name="front_right_rj11" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r11" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r12" pos="-0.00000 0.00900 -0.06450" quat="-0.707107 0 -0.707107 0">
+            <joint name="front_right_rj12" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r12" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r13" pos="0.02468 -0.00900 -0.05959" quat="-0.831470 0 -0.555570 0">
+            <joint name="front_right_rj13" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r13" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r14" pos="0.04561 0.00900 -0.04561" quat="-0.923880 0 -0.382683 0">
+            <joint name="front_right_rj14" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r14" class="omni_roller_geom"/>
+          </body>
+          <body name="front_right_r15" pos="0.05959 -0.00900 -0.02468" quat="-0.980785 0 -0.195090 0">
+            <joint name="front_right_rj15" class="omni_roller_joint"/>
+            <geom name="front_right_wheel_r15" class="omni_roller_geom"/>
+          </body>
+        </body>
+      </body>
+      <body name="rear_left_mount_link" pos="-0.1926 0.1901 -0.1045" quat="0.382683 0 0 -0.923880">
+        <inertial pos="0 0 0" mass="0.05" diaginertia="0.0002 0.0002 0.0002"/>
+        <joint name="rear_left_susp_joint" class="suspension_joint"/>
+        <body name="rear_left_wheel_link">
+          <joint name="rear_left_wheel_joint" class="wheel_joint"/>
+          <geom name="rear_left_wheel_hub" type="cylinder" size="0.055 0.016" quat="0.7071068 0.7071068 0 0" material="module_metal" mass="0.308" contype="0" conaffinity="0" group="0"/>
+          <body name="rear_left_r0" pos="0.06450 0.00900 0.00000" quat="1.000000 0 -0.000000 0">
+            <joint name="rear_left_rj0" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r0" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r1" pos="0.05959 -0.00900 0.02468" quat="0.980785 0 -0.195090 0">
+            <joint name="rear_left_rj1" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r1" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r2" pos="0.04561 0.00900 0.04561" quat="0.923880 0 -0.382683 0">
+            <joint name="rear_left_rj2" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r2" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r3" pos="0.02468 -0.00900 0.05959" quat="0.831470 0 -0.555570 0">
+            <joint name="rear_left_rj3" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r3" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r4" pos="0.00000 0.00900 0.06450" quat="0.707107 0 -0.707107 0">
+            <joint name="rear_left_rj4" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r4" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r5" pos="-0.02468 -0.00900 0.05959" quat="0.555570 0 -0.831470 0">
+            <joint name="rear_left_rj5" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r5" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r6" pos="-0.04561 0.00900 0.04561" quat="0.382683 0 -0.923880 0">
+            <joint name="rear_left_rj6" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r6" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r7" pos="-0.05959 -0.00900 0.02468" quat="0.195090 0 -0.980785 0">
+            <joint name="rear_left_rj7" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r7" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r8" pos="-0.06450 0.00900 0.00000" quat="0.000000 0 -1.000000 0">
+            <joint name="rear_left_rj8" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r8" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r9" pos="-0.05959 -0.00900 -0.02468" quat="-0.195090 0 -0.980785 0">
+            <joint name="rear_left_rj9" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r9" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r10" pos="-0.04561 0.00900 -0.04561" quat="-0.382683 0 -0.923880 0">
+            <joint name="rear_left_rj10" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r10" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r11" pos="-0.02468 -0.00900 -0.05959" quat="-0.555570 0 -0.831470 0">
+            <joint name="rear_left_rj11" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r11" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r12" pos="-0.00000 0.00900 -0.06450" quat="-0.707107 0 -0.707107 0">
+            <joint name="rear_left_rj12" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r12" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r13" pos="0.02468 -0.00900 -0.05959" quat="-0.831470 0 -0.555570 0">
+            <joint name="rear_left_rj13" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r13" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r14" pos="0.04561 0.00900 -0.04561" quat="-0.923880 0 -0.382683 0">
+            <joint name="rear_left_rj14" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r14" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_left_r15" pos="0.05959 -0.00900 -0.02468" quat="-0.980785 0 -0.195090 0">
+            <joint name="rear_left_rj15" class="omni_roller_joint"/>
+            <geom name="rear_left_wheel_r15" class="omni_roller_geom"/>
+          </body>
+        </body>
+      </body>
+      <body name="rear_right_mount_link" pos="-0.1926 -0.1901 -0.1045" quat="0.923880 0 0 -0.382683">
+        <inertial pos="0 0 0" mass="0.05" diaginertia="0.0002 0.0002 0.0002"/>
+        <joint name="rear_right_susp_joint" class="suspension_joint"/>
+        <body name="rear_right_wheel_link">
+          <joint name="rear_right_wheel_joint" class="wheel_joint"/>
+          <geom name="rear_right_wheel_hub" type="cylinder" size="0.055 0.016" quat="0.7071068 0.7071068 0 0" material="module_metal" mass="0.308" contype="0" conaffinity="0" group="0"/>
+          <body name="rear_right_r0" pos="0.06450 0.00900 0.00000" quat="1.000000 0 -0.000000 0">
+            <joint name="rear_right_rj0" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r0" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r1" pos="0.05959 -0.00900 0.02468" quat="0.980785 0 -0.195090 0">
+            <joint name="rear_right_rj1" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r1" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r2" pos="0.04561 0.00900 0.04561" quat="0.923880 0 -0.382683 0">
+            <joint name="rear_right_rj2" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r2" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r3" pos="0.02468 -0.00900 0.05959" quat="0.831470 0 -0.555570 0">
+            <joint name="rear_right_rj3" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r3" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r4" pos="0.00000 0.00900 0.06450" quat="0.707107 0 -0.707107 0">
+            <joint name="rear_right_rj4" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r4" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r5" pos="-0.02468 -0.00900 0.05959" quat="0.555570 0 -0.831470 0">
+            <joint name="rear_right_rj5" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r5" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r6" pos="-0.04561 0.00900 0.04561" quat="0.382683 0 -0.923880 0">
+            <joint name="rear_right_rj6" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r6" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r7" pos="-0.05959 -0.00900 0.02468" quat="0.195090 0 -0.980785 0">
+            <joint name="rear_right_rj7" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r7" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r8" pos="-0.06450 0.00900 0.00000" quat="0.000000 0 -1.000000 0">
+            <joint name="rear_right_rj8" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r8" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r9" pos="-0.05959 -0.00900 -0.02468" quat="-0.195090 0 -0.980785 0">
+            <joint name="rear_right_rj9" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r9" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r10" pos="-0.04561 0.00900 -0.04561" quat="-0.382683 0 -0.923880 0">
+            <joint name="rear_right_rj10" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r10" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r11" pos="-0.02468 -0.00900 -0.05959" quat="-0.555570 0 -0.831470 0">
+            <joint name="rear_right_rj11" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r11" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r12" pos="-0.00000 0.00900 -0.06450" quat="-0.707107 0 -0.707107 0">
+            <joint name="rear_right_rj12" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r12" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r13" pos="0.02468 -0.00900 -0.05959" quat="-0.831470 0 -0.555570 0">
+            <joint name="rear_right_rj13" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r13" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r14" pos="0.04561 0.00900 -0.04561" quat="-0.923880 0 -0.382683 0">
+            <joint name="rear_right_rj14" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r14" class="omni_roller_geom"/>
+          </body>
+          <body name="rear_right_r15" pos="0.05959 -0.00900 -0.02468" quat="-0.980785 0 -0.195090 0">
+            <joint name="rear_right_rj15" class="omni_roller_joint"/>
+            <geom name="rear_right_wheel_r15" class="omni_roller_geom"/>
+          </body>
+        </body>
+      </body>
+
+      <site name="imu_site" pos="0 0 0.055" size="0.015" rgba="0.1 0.8 0.4 1"/>
+    </body>
+    <include file="rmuc_2027_roof_boxes.xml"/>
+    <!-- Rule book 4.1 perimeter barrier (2.4 m above the battlefield floor), visible to LiDAR. -->
+    <include file="rmuc_2027_perimeter.xml"/>
+  </worldbody>
+
+  <contact>
+    <exclude body1="base_link" body2="front_left_r0"/>
+    <exclude body1="base_link" body2="front_left_r1"/>
+    <exclude body1="base_link" body2="front_left_r2"/>
+    <exclude body1="base_link" body2="front_left_r3"/>
+    <exclude body1="base_link" body2="front_left_r4"/>
+    <exclude body1="base_link" body2="front_left_r5"/>
+    <exclude body1="base_link" body2="front_left_r6"/>
+    <exclude body1="base_link" body2="front_left_r7"/>
+    <exclude body1="base_link" body2="front_left_r8"/>
+    <exclude body1="base_link" body2="front_left_r9"/>
+    <exclude body1="base_link" body2="front_left_r10"/>
+    <exclude body1="base_link" body2="front_left_r11"/>
+    <exclude body1="base_link" body2="front_left_r12"/>
+    <exclude body1="base_link" body2="front_left_r13"/>
+    <exclude body1="base_link" body2="front_left_r14"/>
+    <exclude body1="base_link" body2="front_left_r15"/>
+    <exclude body1="base_link" body2="front_left_wheel_link"/>
+    <exclude body1="base_link" body2="front_right_r0"/>
+    <exclude body1="base_link" body2="front_right_r1"/>
+    <exclude body1="base_link" body2="front_right_r2"/>
+    <exclude body1="base_link" body2="front_right_r3"/>
+    <exclude body1="base_link" body2="front_right_r4"/>
+    <exclude body1="base_link" body2="front_right_r5"/>
+    <exclude body1="base_link" body2="front_right_r6"/>
+    <exclude body1="base_link" body2="front_right_r7"/>
+    <exclude body1="base_link" body2="front_right_r8"/>
+    <exclude body1="base_link" body2="front_right_r9"/>
+    <exclude body1="base_link" body2="front_right_r10"/>
+    <exclude body1="base_link" body2="front_right_r11"/>
+    <exclude body1="base_link" body2="front_right_r12"/>
+    <exclude body1="base_link" body2="front_right_r13"/>
+    <exclude body1="base_link" body2="front_right_r14"/>
+    <exclude body1="base_link" body2="front_right_r15"/>
+    <exclude body1="base_link" body2="front_right_wheel_link"/>
+    <exclude body1="base_link" body2="rear_left_r0"/>
+    <exclude body1="base_link" body2="rear_left_r1"/>
+    <exclude body1="base_link" body2="rear_left_r2"/>
+    <exclude body1="base_link" body2="rear_left_r3"/>
+    <exclude body1="base_link" body2="rear_left_r4"/>
+    <exclude body1="base_link" body2="rear_left_r5"/>
+    <exclude body1="base_link" body2="rear_left_r6"/>
+    <exclude body1="base_link" body2="rear_left_r7"/>
+    <exclude body1="base_link" body2="rear_left_r8"/>
+    <exclude body1="base_link" body2="rear_left_r9"/>
+    <exclude body1="base_link" body2="rear_left_r10"/>
+    <exclude body1="base_link" body2="rear_left_r11"/>
+    <exclude body1="base_link" body2="rear_left_r12"/>
+    <exclude body1="base_link" body2="rear_left_r13"/>
+    <exclude body1="base_link" body2="rear_left_r14"/>
+    <exclude body1="base_link" body2="rear_left_r15"/>
+    <exclude body1="base_link" body2="rear_left_wheel_link"/>
+    <exclude body1="base_link" body2="rear_right_r0"/>
+    <exclude body1="base_link" body2="rear_right_r1"/>
+    <exclude body1="base_link" body2="rear_right_r2"/>
+    <exclude body1="base_link" body2="rear_right_r3"/>
+    <exclude body1="base_link" body2="rear_right_r4"/>
+    <exclude body1="base_link" body2="rear_right_r5"/>
+    <exclude body1="base_link" body2="rear_right_r6"/>
+    <exclude body1="base_link" body2="rear_right_r7"/>
+    <exclude body1="base_link" body2="rear_right_r8"/>
+    <exclude body1="base_link" body2="rear_right_r9"/>
+    <exclude body1="base_link" body2="rear_right_r10"/>
+    <exclude body1="base_link" body2="rear_right_r11"/>
+    <exclude body1="base_link" body2="rear_right_r12"/>
+    <exclude body1="base_link" body2="rear_right_r13"/>
+    <exclude body1="base_link" body2="rear_right_r14"/>
+    <exclude body1="base_link" body2="rear_right_r15"/>
+    <exclude body1="base_link" body2="rear_right_wheel_link"/>
+  </contact>
+
+  <actuator>
+    <velocity name="front_left_wheel_vel" joint="front_left_wheel_joint"
+              kv="12.0" ctrlrange="-59.8240 59.8240" forcerange="-10.0 10.0"/>
+    <velocity name="front_right_wheel_vel" joint="front_right_wheel_joint"
+              kv="12.0" ctrlrange="-59.8240 59.8240" forcerange="-10.0 10.0"/>
+    <velocity name="rear_left_wheel_vel" joint="rear_left_wheel_joint"
+              kv="12.0" ctrlrange="-59.8240 59.8240" forcerange="-10.0 10.0"/>
+    <velocity name="rear_right_wheel_vel" joint="rear_right_wheel_joint"
+              kv="12.0" ctrlrange="-59.8240 59.8240" forcerange="-10.0 10.0"/>
+  </actuator>
+
+  <sensor>
+    <jointvel name="front_left_wheel_vel_sensor" joint="front_left_wheel_joint"/>
+    <jointvel name="front_right_wheel_vel_sensor" joint="front_right_wheel_joint"/>
+    <jointvel name="rear_left_wheel_vel_sensor" joint="rear_left_wheel_joint"/>
+    <jointvel name="rear_right_wheel_vel_sensor" joint="rear_right_wheel_joint"/>
+    <gyro name="imu_gyro" site="imu_site"/>
+    <accelerometer name="imu_accel" site="imu_site"/>
+    <gyro name="mid360_imu_gyro" site="mid360_imu_site"/>
+    <accelerometer name="mid360_imu_accel" site="mid360_imu_site"/>
+  </sensor>
+</mujoco>

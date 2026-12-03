@@ -27,19 +27,25 @@ WHEEL_OFFSET_X_M = 0.270
 WHEEL_OFFSET_Y_M = 0.270
 WHEEL_RADIUS_M = 0.0425
 RUBBER_THICKNESS_M = 0.010
-DRIVE_GEAR_RATIO = 1.0
+DRIVE_GEAR_RATIO = 13.3
 STEER_GEAR_RATIO = 1.0
-MOTOR_MAX_RPM = 1348.1359885  # User's provisional 5 m/s after the 1.2 redundancy; not a measured RPM.
-STEER_MAX_RPM = 120.0
-ACTUATOR_REDUNDANCY = 1.2
-MAX_WHEEL_SPEED_MPS = (
-    2.0 * pi * WHEEL_RADIUS_M * MOTOR_MAX_RPM
-    / (60.0 * DRIVE_GEAR_RATIO * ACTUATOR_REDUNDANCY)
-)
-MAX_STEER_RATE_RADPS = (
-    2.0 * pi * STEER_MAX_RPM
-    / (60.0 * STEER_GEAR_RATIO * ACTUATOR_REDUNDANCY)
-)
+MOTOR_MAX_RPM = 9006.0  # M3508 rated rotor RPM (24V): 13.3:1, R=0.0425 m -> 3.014 m/s -> floor 3.0 m/s.
+STEER_MAX_RPM = 132.0   # GM6020 rated speed (24V): 13.82 rad/s -> floor 13.0 rad/s (slip-ring continuous).
+ACTUATOR_REDUNDANCY = 1.0
+MAX_WHEEL_SPEED_MPS = 3.0
+MAX_STEER_RATE_RADPS = 13.0
+
+OMNI_X_WHEEL_OFFSET_X_M = 0.1926
+OMNI_X_WHEEL_OFFSET_Y_M = 0.1901
+OMNI_X_WHEEL_RADIUS_M = 0.0755
+OMNI_X_DRIVE_GEAR_RATIO = 268.0 / 17.0
+OMNI_X_MAX_WHEEL_SPEED_MPS = 4.0  # M3508 9006 rpm / (268/17) * R=0.0755 -> 4.517 m/s -> floor 4.0 m/s.
+OMNI_X_DRIVE_ANGLES_RAD = {
+    "lf": radians(135.0),
+    "lr": radians(-135.0),
+    "rf": radians(45.0),
+    "rr": radians(-45.0),
+}
 
 WHEEL_POSITIONS = {
     "lf": (WHEEL_OFFSET_X_M, WHEEL_OFFSET_Y_M),
@@ -48,18 +54,26 @@ WHEEL_POSITIONS = {
     "rr": (-WHEEL_OFFSET_X_M, -WHEEL_OFFSET_Y_M),
 }
 
+OMNI_X_WHEEL_POSITIONS = {
+    "lf": (OMNI_X_WHEEL_OFFSET_X_M, OMNI_X_WHEEL_OFFSET_Y_M),
+    "lr": (-OMNI_X_WHEEL_OFFSET_X_M, OMNI_X_WHEEL_OFFSET_Y_M),
+    "rf": (OMNI_X_WHEEL_OFFSET_X_M, -OMNI_X_WHEEL_OFFSET_Y_M),
+    "rr": (-OMNI_X_WHEEL_OFFSET_X_M, -OMNI_X_WHEEL_OFFSET_Y_M),
+}
+
 STEER_BODY_PREFIX = {"lf": "front_left", "lr": "rear_left", "rf": "front_right", "rr": "rear_right"}
 
 
-def wheel_positions_from_model(model):
-    """Wheel centres (x, y) in the base_link frame, read from the steer-module bodies of ``model``."""
+def wheel_positions_from_model(model, chassis_type="swerve"):
+    """Wheel centres (x, y) in the base_link frame, read from the loaded MuJoCo model."""
     import mujoco  # local import: this module is otherwise MuJoCo-free
 
+    suffix = "mount_link" if str(chassis_type).lower() == "omni_x" else "steer_link"
     positions = {}
     for name, prefix in STEER_BODY_PREFIX.items():
-        body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{prefix}_steer_link")
+        body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{prefix}_{suffix}")
         if body < 0:
-            raise ValueError(f"model has no body {prefix}_steer_link")
+            raise ValueError(f"model has no body {prefix}_{suffix}")
         positions[name] = (float(model.body_pos[body][0]), float(model.body_pos[body][1]))
     return positions
 
@@ -134,6 +148,15 @@ def rate_limit_angle(current_angle, target_angle, max_delta):
     delta = normalize_angle(target_angle - current_angle)
     limited_delta = min(max(delta, -max_delta), max_delta)
     return normalize_angle(current_angle + limited_delta), abs(delta) > max_delta
+
+
+def rate_limit_angle_continuous(current_angle, target_angle, max_delta):
+    """Move an unwrapped slip-ring steer angle smoothly across +/-pi without wrap jumps."""
+    delta = normalize_angle(target_angle - current_angle)
+    if max_delta <= 0.0:
+        return current_angle + delta, False
+    limited_delta = min(max(delta, -max_delta), max_delta)
+    return current_angle + limited_delta, abs(delta) > max_delta
 
 
 def classify_mujoco_contact(
@@ -334,6 +357,44 @@ def chassis_to_wheel_targets(command, previous_angles=None, wheel_positions=None
         targets.append(WheelTarget(name, angle, speed))
 
     return targets
+
+
+def omni_x_wheel_targets(command, wheel_positions=None):
+    """Convert a body-frame twist to four 45-deg X-type omni-wheel rolling targets."""
+    wheel_positions = wheel_positions or OMNI_X_WHEEL_POSITIONS
+    inv_sqrt2 = 0.7071067811865475
+    vx = float(command.linear_x)
+    vy = float(command.linear_y)
+    wz = float(command.angular_z)
+    signs = {
+        "lf": (-1.0,  1.0),
+        "lr": (-1.0, -1.0),
+        "rf": ( 1.0,  1.0),
+        "rr": ( 1.0, -1.0),
+    }
+    targets = []
+    for name in WHEEL_ORDER:
+        x_pos, y_pos = wheel_positions[name]
+        r_omni = hypot(x_pos, y_pos)
+        sx, sy = signs[name]
+        speed = (sx * vx + sy * vy) * inv_sqrt2 + r_omni * wz
+        targets.append(WheelTarget(name, OMNI_X_DRIVE_ANGLES_RAD[name], speed))
+    return targets
+
+
+def mode_to_omni_wheel_targets(mode, command, wheel_positions=None):
+    """Apply motion-mode rules for the 45-deg X-type omni-wheel chassis."""
+    if mode == MODE_SWERVE:
+        effective = ChassisCommand(command.linear_x, command.linear_y, command.angular_z)
+    elif mode == MODE_CRAB:
+        effective = ChassisCommand(command.linear_x, command.linear_y, 0.0)
+    elif mode == MODE_SPIN:
+        effective = ChassisCommand(0.0, 0.0, command.angular_z)
+    elif mode == MODE_PARK:
+        effective = ChassisCommand()
+    else:
+        effective = ChassisCommand(command.linear_x, command.linear_y, command.angular_z)
+    return effective, omni_x_wheel_targets(effective, wheel_positions)
 
 
 def park_wheel_targets():

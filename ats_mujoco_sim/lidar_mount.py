@@ -31,7 +31,7 @@ EDGE_INSET = 0.05
 # Height of the MuJoCo base_link origin above the wheel contact plane.
 BASE_LINK_HEIGHT = 0.18
 
-TILT_DIRECTIONS = ("front", "left")
+TILT_DIRECTIONS = ("front", "left", "right")
 
 
 @dataclass(frozen=True)
@@ -149,7 +149,12 @@ def chassis_mount(
         raise ValueError(
             f"tilt_direction must be one of {TILT_DIRECTIONS}, got {tilt_direction!r}"
         )
-    lean = np.array([1.0, 0.0, 0.0]) if tilt_direction == "front" else np.array([0.0, 1.0, 0.0])
+    if tilt_direction == "front":
+        lean = np.array([1.0, 0.0, 0.0])
+    elif tilt_direction == "left":
+        lean = np.array([0.0, 1.0, 0.0])
+    else:
+        lean = np.array([0.0, -1.0, 0.0])
     axis = np.cross(np.array([0.0, 0.0, 1.0]), lean)
     rotation = _rotation_about_axis(axis, math.radians(float(tilt_deg)))
     # Remove sub-ulp noise so exact zeros stay zero in generated XML/TF text.
@@ -157,6 +162,24 @@ def chassis_mount(
     return MountPose(
         position=(float(x), float(y), float(height_above_ground) - float(body_height)),
         rotation=tuple(float(v) for v in rotation.reshape(-1)),
+    )
+
+
+def omni_x_right_mount(
+    x=-0.026,
+    y=-0.148,
+    height_above_ground=0.212,
+    tilt_deg=45.0,
+    body_height=BASE_LINK_HEIGHT,
+):
+    """Right-side 45-deg outward-tilted single Mid360 mount for chassis_type:=omni_x."""
+    return chassis_mount(
+        x=x,
+        y=y,
+        height_above_ground=height_above_ground,
+        tilt_direction="right",
+        tilt_deg=tilt_deg,
+        body_height=body_height,
     )
 
 

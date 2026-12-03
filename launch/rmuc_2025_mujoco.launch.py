@@ -74,6 +74,8 @@ def generate_launch_description() -> LaunchDescription:
     ])
     planning_grid_owner = LaunchConfiguration("planning_grid_owner")
     slam = LaunchConfiguration("slam")
+    chassis_type = LaunchConfiguration("chassis_type")
+    chassis_params_file = LaunchConfiguration("chassis_params_file")
     model_file = LaunchConfiguration("model_file")
     rmuc_2025_navigation_profile = PathJoinSubstitution([
         FindPackageShare("ats_mujoco_sim"),
@@ -302,7 +304,8 @@ def generate_launch_description() -> LaunchDescription:
             package="ats_rog_map",
             executable="ats_rog_map_node",
             output="screen",
-            parameters=[LaunchConfiguration("params_file"), rmuc_2025_navigation_profile,
+            parameters=[LaunchConfiguration("params_file"), chassis_params_file,
+                        rmuc_2025_navigation_profile,
                         LaunchConfiguration("scene_navigation_profile"),
                         IfElseSubstitution(lio_mode, lio_odom_navigation_profile,
                                            LaunchConfiguration("scene_navigation_profile")),
@@ -317,6 +320,7 @@ def generate_launch_description() -> LaunchDescription:
         output="screen",
         parameters=[
             LaunchConfiguration("params_file"),
+            chassis_params_file,
             rmuc_2025_navigation_profile,
             {
                 "use_sim_time": use_sim_time,
@@ -348,6 +352,7 @@ def generate_launch_description() -> LaunchDescription:
         output="screen",
         parameters=[
             LaunchConfiguration("params_file"),
+            chassis_params_file,
             rmuc_2025_navigation_profile,
             LaunchConfiguration("scene_navigation_profile"),
             {
@@ -374,6 +379,7 @@ def generate_launch_description() -> LaunchDescription:
         output="screen",
         parameters=[
             LaunchConfiguration("params_file"),
+            chassis_params_file,
             {
                 "use_sim_time": use_sim_time,
                 "command_topic": "/cmd_vel/autonomy_raw",
@@ -464,6 +470,9 @@ def generate_launch_description() -> LaunchDescription:
             "feedback_rate_hz": LaunchConfiguration("feedback_rate_hz"),
             "truth_rate_hz": LaunchConfiguration("truth_rate_hz"),
             "command_timeout": LaunchConfiguration("command_timeout"),
+            "chassis_type": chassis_type,
+            "wheel_radius": LaunchConfiguration("wheel_radius"),
+            "max_wheel_speed": LaunchConfiguration("max_linear_speed"),
             "max_wheel_acceleration": LaunchConfiguration("max_wheel_acceleration"),
             "max_steer_rate": LaunchConfiguration("max_steer_rate"),
             "freeze_motion": LaunchConfiguration("freeze_motion"),
@@ -543,7 +552,41 @@ def generate_launch_description() -> LaunchDescription:
     rviz = OpaqueFunction(function=rviz_after_mujoco)
 
     d = DEFAULTS_2025
+    omni_lio_defaults = {
+        "lidar_mount_preset": "omni_x_right",
+        "lidar_mount_x": "-0.026",
+        "lidar_mount_y": "-0.148",
+        "lidar_mount_height": "0.212",
+        "lidar_mount_tilt_direction": "right",
+        "lidar_mount_tilt_deg": "45.0",
+    }
+    lio_arg_decls = []
+    for n, v in LIO_ARGUMENTS_2025.items():
+        if n in omni_lio_defaults:
+            lio_arg_decls.append(DeclareLaunchArgument(
+                n,
+                default_value=PythonExpression([
+                    f"'{omni_lio_defaults[n]}' if '", chassis_type,
+                    f"'.lower() == 'omni_x' else '{v}'"
+                ]),
+            ))
+        else:
+            lio_arg_decls.append(DeclareLaunchArgument(n, default_value=v))
     return LaunchDescription([
+        DeclareLaunchArgument(
+            "chassis_type",
+            default_value=d["chassis_type"],
+            description="Chassis kinematics profile: 'swerve' (default) or 'omni_x'.",
+        ),
+        DeclareLaunchArgument(
+            "chassis_params_file",
+            default_value=PathJoinSubstitution([
+                FindPackageShare("ats_sentry_bringup"),
+                "params",
+                PythonExpression(["'chassis_' + '", chassis_type, "'.lower() + '.yaml'"]),
+            ]),
+            description="Per-chassis parameter overlay layered over node_params.yaml.",
+        ),
         DeclareLaunchArgument("start_x", default_value=d["start_x"]),
         DeclareLaunchArgument("start_y", default_value=d["start_y"]),
         DeclareLaunchArgument("start_z", default_value=d["start_z"]),
@@ -642,14 +685,25 @@ def generate_launch_description() -> LaunchDescription:
             default_value=d["launch_small_gicp_relocalization"],
             description="Run real GICP; disable only for an isolated synthetic observation fixture.",
         ),
-        *[DeclareLaunchArgument(n, default_value=v) for n, v in LIO_ARGUMENTS_2025.items()],
+        *lio_arg_decls,
         DeclareLaunchArgument("lio_lease_wall_scale", default_value=d["lio_lease_wall_scale"]),
         DeclareLaunchArgument("sim_rate_hz", default_value=d["sim_rate_hz"]),
         DeclareLaunchArgument("feedback_rate_hz", default_value=d["feedback_rate_hz"]),
         DeclareLaunchArgument("truth_rate_hz", default_value=d["truth_rate_hz"]),
         DeclareLaunchArgument("command_timeout", default_value=d["command_timeout"]),
+        DeclareLaunchArgument(
+            "wheel_radius",
+            default_value=PythonExpression([
+                "'0.0755' if '", chassis_type, f"'.lower() == 'omni_x' else '{d['wheel_radius']}'"
+            ]),
+        ),
         DeclareLaunchArgument("max_wheel_acceleration", default_value=d["max_wheel_acceleration"]),
-        DeclareLaunchArgument("max_steer_rate", default_value=d["max_steer_rate"]),
+        DeclareLaunchArgument(
+            "max_steer_rate",
+            default_value=PythonExpression([
+                "'0.0' if '", chassis_type, f"'.lower() == 'omni_x' else '{d['max_steer_rate']}'"
+            ]),
+        ),
         DeclareLaunchArgument(
             "freeze_motion",
             default_value=d["freeze_motion"],
@@ -670,7 +724,12 @@ def generate_launch_description() -> LaunchDescription:
                               description="Spin while translating in safe open segments of an active goal."),
         DeclareLaunchArgument("spin_rate", default_value=d["spin_rate"],
                               description="Requested spin yaw rate [rad/s]; safety/actuator limits still apply."),
-        DeclareLaunchArgument("max_linear_speed", default_value=d["max_linear_speed"]),
+        DeclareLaunchArgument(
+            "max_linear_speed",
+            default_value=PythonExpression([
+                "'4.0' if '", chassis_type, f"'.lower() == 'omni_x' else '{d['max_linear_speed']}'"
+            ]),
+        ),
         DeclareLaunchArgument("max_angular_z", default_value=d["max_angular_z"]),
         DeclareLaunchArgument("log_level", default_value=d["log_level"]),
         GroupAction(

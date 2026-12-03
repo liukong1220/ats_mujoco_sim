@@ -214,6 +214,15 @@ class SimDriveAndTelemetryMixin:
         else:
             command = self.motion_cmd
 
+        if self.is_omni_x:
+            effective, targets = mode_to_omni_wheel_targets(
+                self.mode,
+                command,
+                self.wheel_positions,
+            )
+            self.effective_motion_cmd = effective
+            return targets
+
         previous_angles = {
             name: self._joint_position(self.steer_joint_ids[name])
             for name in WHEEL_ORDER
@@ -229,6 +238,38 @@ class SimDriveAndTelemetryMixin:
 
     def _apply_targets(self, targets, hard_stop=False):
         dt = float(self.model.opt.timestep)
+        if self.is_omni_x:
+            for target in targets:
+                wheel_id = self.wheel_actuator_ids[target.name]
+                desired_speed = 0.0 if hard_stop else target.wheel_speed
+                speed_saturated = False
+                if self.max_wheel_speed > 0.0:
+                    limited_speed = min(
+                        max(desired_speed, -self.max_wheel_speed),
+                        self.max_wheel_speed,
+                    )
+                    speed_saturated = limited_speed != desired_speed
+                    desired_speed = limited_speed
+                acceleration_saturated = False
+                if hard_stop:
+                    limited_speed = 0.0
+                else:
+                    max_speed_delta = self.max_wheel_acceleration * dt
+                    previous_speed = self.last_wheel_speeds[target.name]
+                    speed_delta = desired_speed - previous_speed
+                    limited_delta = min(max(speed_delta, -max_speed_delta), max_speed_delta)
+                    limited_speed = previous_speed + limited_delta
+                    acceleration_saturated = abs(limited_delta - speed_delta) > 1e-12
+                wheel_ctrl = limited_speed / self.wheel_radius
+                self.data.ctrl[wheel_id] = self._clamp_actuator_ctrl(wheel_id, wheel_ctrl)
+                self.last_wheel_speeds[target.name] = limited_speed
+                self.drive_speed_saturated[target.name] = speed_saturated
+                self.drive_acceleration_saturated[target.name] = acceleration_saturated
+                self.steer_rate_saturated[target.name] = False
+                self.drive_speed_saturation_count += int(speed_saturated)
+                self.drive_acceleration_saturation_count += int(acceleration_saturated)
+            return
+
         max_steer_step = self.max_steer_rate * dt
         for target in targets:
             steer_joint_id = self.steer_joint_ids[target.name]
@@ -291,7 +332,7 @@ class SimDriveAndTelemetryMixin:
                     max(0.0, cos(align_err)) if align_err < 0.5 * pi else 0.0
                 )
             else:
-                limited_angle, steer_saturated = rate_limit_angle(
+                limited_angle, steer_saturated = rate_limit_angle_continuous(
                     self.last_steer_angles[target.name],
                     target.steer_angle,
                     max_steer_step,
@@ -341,12 +382,13 @@ class SimDriveAndTelemetryMixin:
     def _enforce_joint_velocity_limits(self):
         max_wheel_rate = self.max_wheel_speed / self.wheel_radius
         for name in WHEEL_ORDER:
-            steer_dof = self.model.jnt_dofadr[self.steer_joint_ids[name]]
+            if not self.is_omni_x:
+                steer_dof = self.model.jnt_dofadr[self.steer_joint_ids[name]]
+                self.data.qvel[steer_dof] = min(
+                    max(self.data.qvel[steer_dof], -self.max_steer_rate),
+                    self.max_steer_rate,
+                )
             wheel_dof = self.model.jnt_dofadr[self.wheel_joint_ids[name]]
-            self.data.qvel[steer_dof] = min(
-                max(self.data.qvel[steer_dof], -self.max_steer_rate),
-                self.max_steer_rate,
-            )
             if self.hard_stop_requested:
                 self.data.qvel[wheel_dof] = 0.0
             else:
@@ -371,7 +413,8 @@ class SimDriveAndTelemetryMixin:
             force_norm = float(np.linalg.norm(force[:3]))
             robot_geom = geom1 if g1_robot else geom2
             wheel_center_z = (
-                float(self.data.xpos[self.geom_body_ids[robot_geom]][2])
+                float(self.data.xpos[self.wheel_hub_body_by_geom.get(
+                    robot_geom, self.geom_body_ids[robot_geom])][2])
                 if robot_geom in self.wheel_geom_ids
                 else None
             )
@@ -444,6 +487,8 @@ class SimDriveAndTelemetryMixin:
                 self.get_logger().warning("【非法物理接触】" + json.dumps(record, allow_nan=False))
 
     def _clamp_actuator_ctrl(self, actuator_id, value):
+        if not bool(self.model.actuator_ctrllimited[actuator_id]):
+            return value
         low = self.model.actuator_ctrlrange[actuator_id, 0]
         high = self.model.actuator_ctrlrange[actuator_id, 1]
         if low == 0.0 and high == 0.0:
@@ -655,7 +700,9 @@ class SimDriveAndTelemetryMixin:
             wheel_velocity = self._joint_velocity(self.wheel_joint_ids[name])
             wheel_speeds[name] = wheel_velocity * self.wheel_radius
             steer_angles[name] = degrees(
-                self._joint_position(self.steer_joint_ids[name])
+                OMNI_X_DRIVE_ANGLES_RAD[name]
+                if self.is_omni_x
+                else self._joint_position(self.steer_joint_ids[name])
             )
 
         speed_msg.lf_speed = float(wheel_speeds["lf"])
@@ -706,8 +753,12 @@ class SimDriveAndTelemetryMixin:
         for name in WHEEL_ORDER:
             wheel_rate = self._joint_velocity(self.wheel_joint_ids[name])
             wheel_speed = wheel_rate * self.wheel_radius
-            angle = self._joint_position(self.steer_joint_ids[name])
-            angle_rate = self._joint_velocity(self.steer_joint_ids[name])
+            if self.is_omni_x:
+                angle = OMNI_X_DRIVE_ANGLES_RAD[name]
+                angle_rate = 0.0
+            else:
+                angle = self._joint_position(self.steer_joint_ids[name])
+                angle_rate = self._joint_velocity(self.steer_joint_ids[name])
             x_pos, y_pos = self.wheel_positions[name]
             wheel_vx = linear_velocity[0] - angular_velocity[2] * y_pos
             wheel_vy = linear_velocity[1] + angular_velocity[2] * x_pos

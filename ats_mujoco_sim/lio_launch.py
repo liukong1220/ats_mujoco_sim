@@ -11,12 +11,22 @@ from launch_ros.descriptions import ComposableNode
 
 from ats_mujoco_sim.lidar_mount import chassis_mount
 from ats_mujoco_sim.lidar_mount import legacy_gimbal_mount
+from ats_mujoco_sim.lidar_mount import omni_x_right_mount
 
 
 def mount_pose_from_configurations(lc):
     """MountPose described by resolved launch configurations."""
-    if lc["lidar_mount_preset"] == "legacy_gimbal":
+    preset = lc["lidar_mount_preset"].strip().lower()
+    if preset == "legacy_gimbal":
         return legacy_gimbal_mount()
+    if preset == "omni_x_right":
+        return omni_x_right_mount(
+            x=float(lc["lidar_mount_x"]),
+            y=float(lc["lidar_mount_y"]),
+            height_above_ground=float(lc["lidar_mount_height"]),
+            tilt_deg=float(lc["lidar_mount_tilt_deg"]),
+            body_height=float(lc["base_footprint_height"]),
+        )
     return chassis_mount(
         x=float(lc["lidar_mount_x"]),
         y=float(lc["lidar_mount_y"]),
