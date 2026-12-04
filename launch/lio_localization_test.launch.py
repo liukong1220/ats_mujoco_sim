@@ -6,16 +6,25 @@ For S0 localization drift/ATE runs: the scenario driver publishes
 """
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
-from launch.actions import IncludeLaunchDescription
-from launch.actions import OpaqueFunction
-from launch.actions import TimerAction
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    OpaqueFunction,
+    SetLaunchConfiguration,
+    TimerAction,
+)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
-from launch.substitutions import PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
-from ats_mujoco_sim.launch_args import load_lio_arguments, load_mujoco_launch_defaults
+from ats_mujoco_sim.launch_args import (
+    CHASSIS_LIDAR_MOUNT_KEYS,
+    load_chassis_lidar_mount,
+    load_lio_arguments,
+    load_mujoco_launch_defaults,
+    load_profile_chassis_model,
+    resolve_chassis_profile,
+)
 from ats_mujoco_sim.lio_launch import lio_chain_nodes
 
 DEFAULTS_LIO_TEST = load_mujoco_launch_defaults("lio_localization_test")
@@ -30,9 +39,34 @@ def generate_launch_description() -> LaunchDescription:
     share = FindPackageShare("ats_mujoco_sim")
     d = DEFAULTS_LIO_TEST
     model = PathJoinSubstitution([share, "models", LaunchConfiguration("model_file")])
+
+    def _resolve_chassis(context):
+        lc = context.launch_configurations
+        chassis, cp_file, _ = resolve_chassis_profile(
+            lc["params_file"], lc.get("chassis_type", ""), lc.get("chassis_params_file", "")
+        )
+        actions = [
+            SetLaunchConfiguration("chassis_type", chassis),
+            SetLaunchConfiguration("chassis_params_file", cp_file),
+        ]
+        if not lc.get("model_file", "").strip():
+            actions.append(SetLaunchConfiguration(
+                "model_file", load_profile_chassis_model("lio_localization_test", chassis)
+            ))
+        lidar_mount = load_chassis_lidar_mount(chassis)
+        for key in CHASSIS_LIDAR_MOUNT_KEYS:
+            if not lc.get(key, "").strip():
+                actions.append(SetLaunchConfiguration(key, lidar_mount[key]))
+        return actions
+
     return LaunchDescription([
-        *[DeclareLaunchArgument(n, default_value=v) for n, v in ARGUMENTS.items()],
-        DeclareLaunchArgument("model_file", default_value=d["model_file"]),
+        *[
+            DeclareLaunchArgument(n, default_value="" if n in CHASSIS_LIDAR_MOUNT_KEYS else v)
+            for n, v in ARGUMENTS.items()
+        ],
+        DeclareLaunchArgument("chassis_type", default_value=""),
+        DeclareLaunchArgument("chassis_params_file", default_value=""),
+        DeclareLaunchArgument("model_file", default_value=""),
         DeclareLaunchArgument("start_x", default_value=d["start_x"]),
         DeclareLaunchArgument("start_y", default_value=d["start_y"]),
         DeclareLaunchArgument("start_z", default_value=d["start_z"]),
@@ -42,10 +76,14 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("sim_rate_hz", default_value=d["sim_rate_hz"]),
         DeclareLaunchArgument("lidar_rate_hz", default_value=d["lidar_rate_hz"]),
         DeclareLaunchArgument("lidar_downsample", default_value=d["lidar_downsample"]),
+        OpaqueFunction(function=_resolve_chassis),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 PathJoinSubstitution([share, "launch", "ats_mujoco_sim.launch.py"])),
             launch_arguments={
+                "params_file": LaunchConfiguration("params_file"),
+                "chassis_params_file": LaunchConfiguration("chassis_params_file"),
+                "chassis_type": LaunchConfiguration("chassis_type"),
                 "model_path": model,
                 "scene_file": model,
                 "enable_static_walls": "false",

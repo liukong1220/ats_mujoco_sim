@@ -5,6 +5,7 @@ import os
 import tempfile
 import uuid
 
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -13,6 +14,7 @@ from launch.actions import (
     IncludeLaunchDescription,
     OpaqueFunction,
     RegisterEventHandler,
+    SetLaunchConfiguration,
     TimerAction,
 )
 from launch.conditions import IfCondition, UnlessCondition
@@ -23,7 +25,14 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
-from ats_mujoco_sim.launch_args import load_lio_arguments, load_mujoco_launch_defaults
+from ats_mujoco_sim.launch_args import (
+    CHASSIS_LIDAR_MOUNT_KEYS,
+    load_chassis_lidar_mount,
+    load_lio_arguments,
+    load_mujoco_launch_defaults,
+    load_profile_chassis_model,
+    resolve_chassis_profile,
+)
 from ats_mujoco_sim.lio_launch import lio_chain_nodes
 from ats_mujoco_sim.robot_description import robot_state_publisher_nodes
 
@@ -313,107 +322,182 @@ def generate_launch_description() -> LaunchDescription:
         )]
 
     rog_map = OpaqueFunction(function=rog_map_nodes)
-    goal_manager = Node(
-        package="ats_goal_manager",
-        executable="ats_goal_manager_node",
-        name="ats_goal_manager",
-        output="screen",
-        parameters=[
-            LaunchConfiguration("params_file"),
-            chassis_params_file,
-            rmuc_2025_navigation_profile,
-            {
-                "use_sim_time": use_sim_time,
-                "require_localization_status": True,
-                "require_accepted_localization": True,
-                "planner_start_in_planning_frame": True,
-                # Keep estimator/control convergence tighter than the independent
-                # 8 cm truth acceptance gate; prior mode aligns with node_params.yaml (0.05 m).
-                "goal_position_tolerance": ParameterValue(
-                    PythonExpression(["0.03 if '", slam, "'.lower() == 'true' else 0.05"]),
-                    value_type=float),
-                # Intermediate mapping waypoints can explicitly request a wider
-                # bounded disk. Zero/default and final goals remain 0.03 m / 0.05 m.
-                "max_goal_position_tolerance": ParameterValue(
-                    PythonExpression(["0.10 if '", slam, "'.lower() == 'true' else 0.08"]),
-                    value_type=float),
-                # Motion progress uses ROS time when simulation time is active.
-                # Keep physical intervals independent of rendering/LIO speed;
-                # health leases elsewhere still use their steady-clock windows.
-                "replan_stall_timeout_sec": 4.0,
-                "replan_min_interval_sec": 2.0,
-            },
-        ],
-    )
-    minco = Node(
-        package="minco_planner",
-        executable="minco_planner_node",
-        name="minco_planner",
-        output="screen",
-        parameters=[
-            LaunchConfiguration("params_file"),
-            chassis_params_file,
-            rmuc_2025_navigation_profile,
-            LaunchConfiguration("scene_navigation_profile"),
-            {
-                "use_sim_time": use_sim_time,
-                # Admission offset plus MPC stopping error must fit inside
-                # the manager's unchanged success disk (0.03 m mapping / 0.05 m prior).
-                "goal_admission_position_tolerance": ParameterValue(
-                    PythonExpression(["0.02 if '", slam, "'.lower() == 'true' else 0.04"]),
-                    value_type=float),
-                "goal_admission_position_step": ParameterValue(
-                    PythonExpression(["0.005 if '", slam, "'.lower() == 'true' else 0.01"]),
-                    value_type=float),
-                "force_body_yaw_follow": LaunchConfiguration("force_body_yaw_follow"),
-                "body_yaw_follow_clearance": LaunchConfiguration("body_yaw_follow_clearance"),
-                "spin_enabled": ParameterValue(LaunchConfiguration("spin_enabled"), value_type=bool),
-                "spin_rate": ParameterValue(LaunchConfiguration("spin_rate"), value_type=float),
-            },
-        ],
-    )
-    mpc = Node(
-        package="ats_swerve_mpc",
-        executable="ats_swerve_mpc_node",
-        name="ats_swerve_mpc",
-        output="screen",
-        parameters=[
-            LaunchConfiguration("params_file"),
-            chassis_params_file,
-            {
-                "use_sim_time": use_sim_time,
-                "command_topic": "/cmd_vel/autonomy_raw",
-                "goal_position_tolerance": ParameterValue(
-                    PythonExpression(["0.01 if '", slam, "'.lower() == 'true' else 0.015"]),
-                    value_type=float),
-                # MINCO can admit up to 0.09 rad of yaw offset (0.15 * 0.60).
-                # Leave room for it within the manager's original 0.15 rad success arc
-                # in both mapping and prior modes.
-                "goal_yaw_tolerance": 0.05,
-                "execution_command_topic": "/planner/execution_command",
-                "require_localization_status": True,
-                "solver_mode": LaunchConfiguration("solver_mode"),
-                "telemetry_sampling_window_cycles": LaunchConfiguration(
-                    "telemetry_sampling_window_cycles"
-                ),
-                # LIO scan-rate odometry now arrives at 10 Hz in simulation time;
-                # retain the existing wall-clock slowdown allowance for this input.
-                "odometry_timeout": _wall_window(0.25),
-            },
-        ],
-    )
-    twist_bridge = Node(
-        package="ats_mujoco_sim",
-        executable="twist_to_motion_ctrl",
-        name="twist_to_motion_ctrl",
-        output="screen",
-        parameters=[{
-            "input_topic": "/cmd_vel/selected",
-            "output_topic": "/motion_control",
-            "max_linear_speed": LaunchConfiguration("max_linear_speed"),
-            "max_angular_z": LaunchConfiguration("max_angular_z"),
-        }],
-    )
+
+    def _opt_float(lc, key):
+        raw = lc.get(key, "").strip()
+        return float(raw) if raw else None
+
+    def _opt_bool(lc, key):
+        raw = lc.get(key, "").strip().lower()
+        if raw in ("true", "1"):
+            return True
+        if raw in ("false", "0"):
+            return False
+        return None
+
+    def _make_nav_core_nodes(context):
+        lc = context.launch_configurations
+        chassis, cp_file, merged = resolve_chassis_profile(
+            lc["params_file"], lc["chassis_type"], lc["chassis_params_file"]
+        )
+        use_sim_time_val = (
+            lc["localization_source"] == "lio"
+            or lc["use_sim_time"].lower() in ("true", "1")
+        )
+        slam_val = lc["slam"].lower() in ("true", "1")
+        params_path = lc["params_file"]
+        scene_nav_profile = lc["scene_navigation_profile"]
+
+        max_lin_v = _opt_float(lc, "max_linear_speed")
+        max_lin_a = _opt_float(lc, "max_linear_accel")
+        max_ang_v = _opt_float(lc, "max_angular_z")
+        max_ang_a = _opt_float(lc, "max_angular_accel")
+        wheel_r = _opt_float(lc, "wheel_radius")
+        max_wheel_v = _opt_float(lc, "max_wheel_speed")
+        max_wheel_a = _opt_float(lc, "max_wheel_acceleration")
+        max_steer_r = _opt_float(lc, "max_steer_rate")
+        force_follow = _opt_bool(lc, "force_body_yaw_follow")
+        follow_clr = _opt_float(lc, "body_yaw_follow_clearance")
+        spin_en = _opt_bool(lc, "spin_enabled")
+        spin_r = _opt_float(lc, "spin_rate")
+        idle_spin_en = _opt_bool(lc, "idle_spin_enabled")
+        idle_spin_r = _opt_float(lc, "idle_spin_rate")
+
+        gm_overrides = {
+            "use_sim_time": use_sim_time_val,
+            "require_localization_status": True,
+            "require_accepted_localization": True,
+            "planner_start_in_planning_frame": True,
+            # Keep estimator/control convergence tighter than the independent
+            # 8 cm truth acceptance gate; prior mode aligns with node_params.yaml (0.05 m).
+            "goal_position_tolerance": 0.03 if slam_val else 0.05,
+            # Intermediate mapping waypoints can explicitly request a wider
+            # bounded disk. Zero/default and final goals remain 0.03 m / 0.05 m.
+            "max_goal_position_tolerance": 0.10 if slam_val else 0.08,
+            # Motion progress uses ROS time when simulation time is active.
+            # Keep physical intervals independent of rendering/LIO speed;
+            # health leases elsewhere still use their steady-clock windows.
+            "replan_stall_timeout_sec": 4.0,
+            "replan_min_interval_sec": 2.0,
+        }
+        if idle_spin_en is not None:
+            gm_overrides["idle_spin_enabled"] = idle_spin_en
+        if idle_spin_r is not None:
+            gm_overrides["idle_spin_rate"] = idle_spin_r
+        goal_manager = Node(
+            package="ats_goal_manager",
+            executable="ats_goal_manager_node",
+            name="ats_goal_manager",
+            output="screen",
+            parameters=[params_path, cp_file, rmuc_2025_navigation_profile, gm_overrides],
+        )
+
+        minco_overrides = {
+            "use_sim_time": use_sim_time_val,
+            # Admission offset plus MPC stopping error must fit inside
+            # the manager's unchanged success disk (0.03 m mapping / 0.05 m prior).
+            "goal_admission_position_tolerance": 0.02 if slam_val else 0.04,
+            "goal_admission_position_step": 0.005 if slam_val else 0.01,
+        }
+        if force_follow is not None:
+            minco_overrides["force_body_yaw_follow"] = force_follow
+        if follow_clr is not None:
+            minco_overrides["body_yaw_follow_clearance"] = follow_clr
+        if spin_en is not None:
+            minco_overrides["spin_enabled"] = spin_en
+        if spin_r is not None:
+            minco_overrides["spin_rate"] = spin_r
+        if max_lin_v is not None:
+            minco_overrides["reference_speed"] = max_lin_v
+            minco_overrides["max_velocity"] = max_lin_v
+        if max_lin_a is not None:
+            minco_overrides["max_acceleration"] = max_lin_a
+            minco_overrides["max_lateral_acceleration"] = max_lin_a
+        if max_ang_v is not None:
+            minco_overrides["yaw_rate_limit"] = max_ang_v
+        if max_ang_a is not None:
+            minco_overrides["yaw_acceleration_limit"] = max_ang_a
+            minco_overrides["spin_angular_accel"] = max_ang_a
+        if max_wheel_v is not None:
+            minco_overrides["wheel_speed_time_scaling_limit"] = (
+                round(max(0.5, max_wheel_v - 0.15), 3)
+                if chassis == "omni_x"
+                else round(max(0.5, max_wheel_v * 0.91667), 3)
+            )
+        minco = Node(
+            package="minco_planner",
+            executable="minco_planner_node",
+            name="minco_planner",
+            output="screen",
+            parameters=[
+                params_path,
+                cp_file,
+                rmuc_2025_navigation_profile,
+                scene_nav_profile,
+                minco_overrides,
+            ],
+        )
+
+        mpc_overrides = {
+            "use_sim_time": use_sim_time_val,
+            "command_topic": "/cmd_vel/autonomy_raw",
+            "goal_position_tolerance": 0.01 if slam_val else 0.015,
+            # MINCO can admit up to 0.09 rad of yaw offset (0.15 * 0.60).
+            # Leave room for it within the manager's original 0.15 rad success arc
+            # in both mapping and prior modes.
+            "goal_yaw_tolerance": 0.05,
+            "execution_command_topic": "/planner/execution_command",
+            "require_localization_status": True,
+            "solver_mode": lc["solver_mode"],
+            "telemetry_sampling_window_cycles": int(lc["telemetry_sampling_window_cycles"]),
+            # LIO scan-rate odometry now arrives at 10 Hz in simulation time;
+            # retain the existing wall-clock slowdown allowance for this input.
+            "odometry_timeout": _wall_window(0.25),
+        }
+        if max_lin_v is not None:
+            mpc_overrides["max_vx"] = max_lin_v
+            mpc_overrides["max_vy"] = max_lin_v
+        if max_ang_v is not None:
+            mpc_overrides["max_wz"] = max_ang_v
+        if max_lin_a is not None:
+            mpc_overrides["max_ax"] = max_lin_a
+            mpc_overrides["max_ay"] = max_lin_a
+        if max_ang_a is not None:
+            mpc_overrides["max_awz"] = max_ang_a
+        if wheel_r is not None:
+            mpc_overrides["wheel_radius"] = wheel_r
+        if max_wheel_v is not None:
+            mpc_overrides["max_wheel_speed"] = max_wheel_v
+        if max_wheel_a is not None:
+            mpc_overrides["max_wheel_acceleration"] = max_wheel_a
+        if max_steer_r is not None:
+            mpc_overrides["max_steer_rate"] = max_steer_r
+        mpc = Node(
+            package="ats_swerve_mpc",
+            executable="ats_swerve_mpc_node",
+            name="ats_swerve_mpc",
+            output="screen",
+            parameters=[params_path, cp_file, mpc_overrides],
+        )
+
+        cvt_yaml = merged["chassis_vel_transform"]
+        bridge_max_lin = max_lin_v if max_lin_v is not None else float(cvt_yaml["max_linear_speed"])
+        bridge_max_ang = max_ang_v if max_ang_v is not None else float(cvt_yaml["max_angular_speed"])
+        twist_bridge = Node(
+            package="ats_mujoco_sim",
+            executable="twist_to_motion_ctrl",
+            name="twist_to_motion_ctrl",
+            output="screen",
+            parameters=[{
+                "input_topic": "/cmd_vel/selected",
+                "output_topic": "/motion_control",
+                "max_linear_speed": bridge_max_lin,
+                "max_angular_z": bridge_max_ang,
+            }],
+        )
+        return [goal_manager, minco, mpc, twist_bridge]
+
+    nav_core_nodes = OpaqueFunction(function=_make_nav_core_nodes)
     cmd_vel_arbiter = Node(
         package="ats_cmd_vel_arbiter",
         executable="cmd_vel_arbiter_node",
@@ -441,61 +525,72 @@ def generate_launch_description() -> LaunchDescription:
         LaunchConfiguration("use_rviz"), "'.lower() in ('true', '1') or '",
         LaunchConfiguration("launch_mujoco_rviz"), "'.lower() in ('true', '1'))",
     ])
-    sim_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource([
-            PathJoinSubstitution([FindPackageShare("ats_mujoco_sim"), "launch", "ats_mujoco_sim.launch.py"])
-        ]),
-        launch_arguments={
-            "model_path": PathJoinSubstitution([
-                FindPackageShare("ats_mujoco_sim"), "models", model_file
-            ]),
-            "scene_file": PathJoinSubstitution([
-                FindPackageShare("ats_mujoco_sim"), "models", model_file
-            ]),
-            "enable_static_walls": LaunchConfiguration("enable_static_walls"),
-            "map_ready_file": "",
-            "map_wait_timeout_sec": "0.0",
-            "sim_ready_file": IfElseSubstitution(rviz_needs_sim_ready, sim_ready_file_path, ""),
-            "start_x": LaunchConfiguration("start_x"),
-            "start_y": LaunchConfiguration("start_y"),
-            "start_z": LaunchConfiguration("start_z"),
-            "start_yaw": LaunchConfiguration("start_yaw"),
-            "use_viewer": LaunchConfiguration("use_viewer"),
-            "show_viewer": LaunchConfiguration("show_viewer"),
-            "viewer_rate_hz": LaunchConfiguration("viewer_rate_hz"),
-            "launch_mujoco_rviz": LaunchConfiguration("launch_mujoco_rviz"),
-            "rviz_config_file": LaunchConfiguration("rviz_config_file"),
-            "rviz_delay_sec": LaunchConfiguration("rviz_delay_sec"),
-            "sim_rate_hz": _auto("sim_rate_hz", "300.0", "400.0"),
-            "feedback_rate_hz": LaunchConfiguration("feedback_rate_hz"),
-            "truth_rate_hz": LaunchConfiguration("truth_rate_hz"),
-            "command_timeout": LaunchConfiguration("command_timeout"),
-            "chassis_type": chassis_type,
-            "wheel_radius": LaunchConfiguration("wheel_radius"),
-            "max_wheel_speed": LaunchConfiguration("max_linear_speed"),
-            "max_wheel_acceleration": LaunchConfiguration("max_wheel_acceleration"),
-            "max_steer_rate": LaunchConfiguration("max_steer_rate"),
-            "freeze_motion": LaunchConfiguration("freeze_motion"),
-            "enable_lidar": LaunchConfiguration("enable_lidar"),
-            "lidar_backend": LaunchConfiguration("lidar_backend"),
-            "lidar_model": "mid360",
-            "lidar_downsample": _auto("lidar_downsample", "0", "0"),
-            "lidar_rate_hz": _auto("lidar_rate_hz", "10.0", "10.0"),
-            "lidar_rate_clock": LaunchConfiguration("lidar_rate_clock"),
-            "lidar_state_rate_hz": LaunchConfiguration("lidar_state_rate_hz"),
-            "lidar_topic": "/local_pointcloud",
-            "lidar_frame_id": "front_mid360",
-            "registered_scan_topic": "/registered_scan",
-            "registered_scan_frame_id": "odom",
-            "odom_topic": LaunchConfiguration("mujoco_odom_topic"),
-            "publish_map_to_odom_tf": "false",
-            "enable_tof": LaunchConfiguration("enable_tof"),
-            "tof_backend": LaunchConfiguration("tof_backend"),
-            "tof_rate_hz": LaunchConfiguration("tof_rate_hz"),
-            "merged_tof_topic": "/perception/tof/points_merged",
-            **{name: LaunchConfiguration(name) for name in LIO_ARGUMENTS_2025},
-        }.items(),
-    )
+
+    def _make_sim_launch(context):
+        lc = context.launch_configurations
+        chassis, cp_file, merged = resolve_chassis_profile(
+            lc["params_file"], lc["chassis_type"], lc["chassis_params_file"]
+        )
+        mpc_yaml = merged["ats_swerve_mpc"]
+        sim_share = get_package_share_directory("ats_mujoco_sim")
+        model_path_str = os.path.join(sim_share, "models", lc["model_file"])
+        sim_wheel_radius = lc.get("wheel_radius", "").strip() or str(mpc_yaml["wheel_radius"])
+        sim_max_wheel_speed = lc.get("max_wheel_speed", "").strip() or str(mpc_yaml["max_wheel_speed"])
+        sim_max_wheel_accel = lc.get("max_wheel_acceleration", "").strip() or str(mpc_yaml["max_wheel_acceleration"])
+        sim_max_steer_rate = lc.get("max_steer_rate", "").strip() or str(mpc_yaml["max_steer_rate"])
+        return [IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(sim_share, "launch", "ats_mujoco_sim.launch.py")),
+            launch_arguments={
+                "params_file": lc["params_file"],
+                "chassis_params_file": cp_file,
+                "model_path": model_path_str,
+                "scene_file": model_path_str,
+                "enable_static_walls": LaunchConfiguration("enable_static_walls"),
+                "map_ready_file": "",
+                "map_wait_timeout_sec": "0.0",
+                "sim_ready_file": IfElseSubstitution(rviz_needs_sim_ready, sim_ready_file_path, ""),
+                "start_x": LaunchConfiguration("start_x"),
+                "start_y": LaunchConfiguration("start_y"),
+                "start_z": LaunchConfiguration("start_z"),
+                "start_yaw": LaunchConfiguration("start_yaw"),
+                "use_viewer": LaunchConfiguration("use_viewer"),
+                "show_viewer": LaunchConfiguration("show_viewer"),
+                "viewer_rate_hz": LaunchConfiguration("viewer_rate_hz"),
+                "launch_mujoco_rviz": LaunchConfiguration("launch_mujoco_rviz"),
+                "rviz_config_file": LaunchConfiguration("rviz_config_file"),
+                "rviz_delay_sec": LaunchConfiguration("rviz_delay_sec"),
+                "sim_rate_hz": _auto("sim_rate_hz", "300.0", "400.0"),
+                "feedback_rate_hz": LaunchConfiguration("feedback_rate_hz"),
+                "truth_rate_hz": LaunchConfiguration("truth_rate_hz"),
+                "command_timeout": LaunchConfiguration("command_timeout"),
+                "chassis_type": chassis,
+                "wheel_radius": sim_wheel_radius,
+                "max_wheel_speed": sim_max_wheel_speed,
+                "max_wheel_acceleration": sim_max_wheel_accel,
+                "max_steer_rate": sim_max_steer_rate,
+                "freeze_motion": LaunchConfiguration("freeze_motion"),
+                "enable_lidar": LaunchConfiguration("enable_lidar"),
+                "lidar_backend": LaunchConfiguration("lidar_backend"),
+                "lidar_model": "mid360",
+                "lidar_downsample": _auto("lidar_downsample", "0", "0"),
+                "lidar_rate_hz": _auto("lidar_rate_hz", "10.0", "10.0"),
+                "lidar_rate_clock": LaunchConfiguration("lidar_rate_clock"),
+                "lidar_state_rate_hz": LaunchConfiguration("lidar_state_rate_hz"),
+                "lidar_topic": "/local_pointcloud",
+                "lidar_frame_id": "front_mid360",
+                "registered_scan_topic": "/registered_scan",
+                "registered_scan_frame_id": "odom",
+                "odom_topic": LaunchConfiguration("mujoco_odom_topic"),
+                "publish_map_to_odom_tf": "false",
+                "enable_tof": LaunchConfiguration("enable_tof"),
+                "tof_backend": LaunchConfiguration("tof_backend"),
+                "tof_rate_hz": LaunchConfiguration("tof_rate_hz"),
+                "merged_tof_topic": "/perception/tof/points_merged",
+                **{name: LaunchConfiguration(name) for name in LIO_ARGUMENTS_2025},
+            }.items(),
+        )]
+
+    sim_launch = OpaqueFunction(function=_make_sim_launch)
     def rviz_after_mujoco(context):
         lc = context.launch_configurations
         if lc.get("use_rviz", "false").lower() not in ("true", "1"):
@@ -552,46 +647,59 @@ def generate_launch_description() -> LaunchDescription:
     rviz = OpaqueFunction(function=rviz_after_mujoco)
 
     d = DEFAULTS_2025
-    omni_lio_defaults = {
-        "lidar_mount_preset": "omni_x_right",
-        "lidar_mount_x": "-0.026",
-        "lidar_mount_y": "-0.148",
-        "lidar_mount_height": "0.212",
-        "lidar_mount_tilt_direction": "right",
-        "lidar_mount_tilt_deg": "45.0",
-    }
-    lio_arg_decls = []
-    for n, v in LIO_ARGUMENTS_2025.items():
-        if n in omni_lio_defaults:
-            lio_arg_decls.append(DeclareLaunchArgument(
-                n,
-                default_value=PythonExpression([
-                    f"'{omni_lio_defaults[n]}' if '", chassis_type,
-                    f"'.lower() == 'omni_x' else '{v}'"
-                ]),
+    lio_arg_decls = [
+        DeclareLaunchArgument(
+            n,
+            default_value="" if n in CHASSIS_LIDAR_MOUNT_KEYS else v,
+        )
+        for n, v in LIO_ARGUMENTS_2025.items()
+    ]
+
+    def _resolve_yaml_driven_configs(context):
+        lc = context.launch_configurations
+        chassis, cp_file, _ = resolve_chassis_profile(
+            lc["params_file"], lc.get("chassis_type", ""), lc.get("chassis_params_file", "")
+        )
+        actions = [
+            SetLaunchConfiguration("chassis_type", chassis),
+            SetLaunchConfiguration("chassis_params_file", cp_file),
+        ]
+        if not lc.get("model_file", "").strip():
+            actions.append(SetLaunchConfiguration(
+                "model_file",
+                load_profile_chassis_model(lc["scene_profile"], chassis),
             ))
-        else:
-            lio_arg_decls.append(DeclareLaunchArgument(n, default_value=v))
+        lidar_mount = load_chassis_lidar_mount(chassis)
+        for key in CHASSIS_LIDAR_MOUNT_KEYS:
+            if not lc.get(key, "").strip():
+                actions.append(SetLaunchConfiguration(key, lidar_mount[key]))
+        return actions
+
     return LaunchDescription([
         DeclareLaunchArgument(
+            "scene_profile",
+            default_value="rmuc_2025",
+            description="Profile name in mujoco_launch_defaults.yaml used to resolve chassis_models when model_file is empty.",
+        ),
+        DeclareLaunchArgument(
             "chassis_type",
-            default_value=d["chassis_type"],
-            description="Chassis kinematics profile: 'swerve' (default) or 'omni_x'.",
+            default_value="",
+            description="Optional override ('swerve' or 'omni_x'); empty reads chassis_profile.chassis_type from params_file.",
         ),
         DeclareLaunchArgument(
             "chassis_params_file",
-            default_value=PathJoinSubstitution([
-                FindPackageShare("ats_sentry_bringup"),
-                "params",
-                PythonExpression(["'chassis_' + '", chassis_type, "'.lower() + '.yaml'"]),
-            ]),
-            description="Per-chassis parameter overlay layered over node_params.yaml.",
+            default_value="",
+            description="Optional override; empty auto-resolves chassis_<chassis_type>.yaml alongside params_file.",
         ),
         DeclareLaunchArgument("start_x", default_value=d["start_x"]),
         DeclareLaunchArgument("start_y", default_value=d["start_y"]),
         DeclareLaunchArgument("start_z", default_value=d["start_z"]),
         DeclareLaunchArgument("start_yaw", default_value=d["start_yaw"]),
-        DeclareLaunchArgument("model_file", default_value=d["model_file"]),
+        DeclareLaunchArgument(
+            "model_file",
+            default_value="",
+            description="Optional MuJoCo XML filename or absolute path; empty resolves from mujoco_launch_defaults.yaml.",
+        ),
         DeclareLaunchArgument("use_viewer", default_value=d["use_viewer"]),
         DeclareLaunchArgument("show_viewer", default_value=d["show_viewer"]),
         DeclareLaunchArgument("viewer_rate_hz", default_value=d["viewer_rate_hz"]),
@@ -691,19 +799,12 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("feedback_rate_hz", default_value=d["feedback_rate_hz"]),
         DeclareLaunchArgument("truth_rate_hz", default_value=d["truth_rate_hz"]),
         DeclareLaunchArgument("command_timeout", default_value=d["command_timeout"]),
-        DeclareLaunchArgument(
-            "wheel_radius",
-            default_value=PythonExpression([
-                "'0.0755' if '", chassis_type, f"'.lower() == 'omni_x' else '{d['wheel_radius']}'"
-            ]),
-        ),
-        DeclareLaunchArgument("max_wheel_acceleration", default_value=d["max_wheel_acceleration"]),
-        DeclareLaunchArgument(
-            "max_steer_rate",
-            default_value=PythonExpression([
-                "'0.0' if '", chassis_type, f"'.lower() == 'omni_x' else '{d['max_steer_rate']}'"
-            ]),
-        ),
+        DeclareLaunchArgument("wheel_radius", default_value="",
+                              description="Optional wheel radius override [m]; empty reads chassis_<chassis_type>.yaml."),
+        DeclareLaunchArgument("max_wheel_acceleration", default_value="",
+                              description="Optional per-wheel acceleration override [m/s^2]; empty reads chassis_<chassis_type>.yaml."),
+        DeclareLaunchArgument("max_steer_rate", default_value="",
+                              description="Optional steer rate override [rad/s]; empty reads chassis_<chassis_type>.yaml."),
         DeclareLaunchArgument(
             "freeze_motion",
             default_value=d["freeze_motion"],
@@ -718,20 +819,30 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("enable_tof", default_value=d["enable_tof"]),
         DeclareLaunchArgument("tof_backend", default_value=d["tof_backend"]),
         DeclareLaunchArgument("tof_rate_hz", default_value=d["tof_rate_hz"]),
-        DeclareLaunchArgument("force_body_yaw_follow", default_value=d["force_body_yaw_follow"]),
-        DeclareLaunchArgument("body_yaw_follow_clearance", default_value=d["body_yaw_follow_clearance"]),
-        DeclareLaunchArgument("spin_enabled", default_value=d["spin_enabled"],
-                              description="Spin while translating in safe open segments of an active goal."),
-        DeclareLaunchArgument("spin_rate", default_value=d["spin_rate"],
-                              description="Requested spin yaw rate [rad/s]; safety/actuator limits still apply."),
-        DeclareLaunchArgument(
-            "max_linear_speed",
-            default_value=PythonExpression([
-                "'4.0' if '", chassis_type, f"'.lower() == 'omni_x' else '{d['max_linear_speed']}'"
-            ]),
-        ),
-        DeclareLaunchArgument("max_angular_z", default_value=d["max_angular_z"]),
+        DeclareLaunchArgument("force_body_yaw_follow", default_value="",
+                              description="Optional override [true|false]; empty reads node_params.yaml."),
+        DeclareLaunchArgument("body_yaw_follow_clearance", default_value="",
+                              description="Optional override [m]; empty reads node_params.yaml."),
+        DeclareLaunchArgument("spin_enabled", default_value="",
+                              description="Optional moving spin override [true|false]; empty reads node_params.yaml."),
+        DeclareLaunchArgument("spin_rate", default_value="",
+                              description="Optional moving spin rate override [rad/s]; empty reads chassis_<chassis_type>.yaml."),
+        DeclareLaunchArgument("idle_spin_enabled", default_value="",
+                              description="Optional static idle spin override [true|false]; empty reads node_params.yaml."),
+        DeclareLaunchArgument("idle_spin_rate", default_value="",
+                              description="Optional static idle spin rate override [rad/s]; empty reads chassis_<chassis_type>.yaml."),
+        DeclareLaunchArgument("max_linear_speed", default_value="",
+                              description="Optional body-frame max linear speed override [m/s]; empty reads chassis_<chassis_type>.yaml."),
+        DeclareLaunchArgument("max_linear_accel", default_value="",
+                              description="Optional body-frame max linear accel override [m/s^2]; empty reads chassis_<chassis_type>.yaml."),
+        DeclareLaunchArgument("max_wheel_speed", default_value="",
+                              description="Optional per-wheel max linear speed override [m/s]; empty reads chassis_<chassis_type>.yaml."),
+        DeclareLaunchArgument("max_angular_z", default_value="",
+                              description="Optional body-frame max yaw rate override [rad/s]; empty reads chassis_<chassis_type>.yaml."),
+        DeclareLaunchArgument("max_angular_accel", default_value="",
+                              description="Optional body-frame max yaw accel override [rad/s^2]; empty reads chassis_<chassis_type>.yaml."),
         DeclareLaunchArgument("log_level", default_value=d["log_level"]),
+        OpaqueFunction(function=_resolve_yaml_driven_configs),
         GroupAction(
             condition=IfCondition(LaunchConfiguration("launch_physics")),
             actions=[sim_launch],
@@ -756,11 +867,8 @@ def generate_launch_description() -> LaunchDescription:
                         localization_fusion_lio,
                         relocalization,
                         OpaqueFunction(function=lio_relocalization),
-                        goal_manager,
-                        minco,
-                        mpc,
+                        nav_core_nodes,
                         cmd_vel_arbiter,
-                        twist_bridge,
                     ],
                 ),
                 OpaqueFunction(function=robot_model),

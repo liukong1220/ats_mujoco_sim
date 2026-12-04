@@ -11,7 +11,11 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
-from ats_mujoco_sim.launch_args import load_lio_arguments, load_mujoco_launch_defaults
+from ats_mujoco_sim.launch_args import (
+    CHASSIS_LIDAR_MOUNT_KEYS,
+    load_lio_arguments,
+    load_mujoco_launch_defaults,
+)
 
 DEFAULTS_RMUL_2027 = load_mujoco_launch_defaults("rmul_2027")
 LIO_ARGUMENTS_RMUL_2027 = load_lio_arguments("rmul_2027")
@@ -21,15 +25,40 @@ def generate_launch_description() -> LaunchDescription:
     share = FindPackageShare("ats_mujoco_sim")
     bringup_share = FindPackageShare("ats_sentry_bringup")
     d = DEFAULTS_RMUL_2027
+    lio_arg_decls = [
+        DeclareLaunchArgument(
+            n,
+            default_value="" if n in CHASSIS_LIDAR_MOUNT_KEYS else v,
+        )
+        for n, v in LIO_ARGUMENTS_RMUL_2027.items()
+    ]
     return LaunchDescription([
-        DeclareLaunchArgument("model_file", default_value=d["model_file"]),
+        DeclareLaunchArgument(
+            "params_file",
+            default_value=PathJoinSubstitution([bringup_share, "params", "node_params.yaml"]),
+        ),
+        DeclareLaunchArgument(
+            "chassis_type",
+            default_value="",
+            description="Optional override ('swerve' or 'omni_x'); empty reads chassis_profile.chassis_type from params_file.",
+        ),
+        DeclareLaunchArgument(
+            "chassis_params_file",
+            default_value="",
+            description="Optional override; empty auto-resolves chassis_<chassis_type>.yaml alongside params_file.",
+        ),
+        DeclareLaunchArgument(
+            "model_file",
+            default_value="",
+            description="Optional MuJoCo XML filename or path; empty resolves from mujoco_launch_defaults.yaml.",
+        ),
         DeclareLaunchArgument("map_yaml_file", default_value=PathJoinSubstitution(
             [bringup_share, "map", d["map_yaml_name"]])),
         DeclareLaunchArgument("prior_pcd_file", default_value=PathJoinSubstitution(
             [bringup_share, "pcd", d["prior_pcd_name"]])),
         DeclareLaunchArgument("scene_navigation_profile", default_value=PathJoinSubstitution(
             [share, "config", d["scene_navigation_profile_name"]])),
-        *[DeclareLaunchArgument(n, default_value=v) for n, v in LIO_ARGUMENTS_RMUL_2027.items()],
+        *lio_arg_decls,
         DeclareLaunchArgument("lio_lease_wall_scale", default_value=d["lio_lease_wall_scale"]),
         DeclareLaunchArgument("sim_rate_hz", default_value=d["sim_rate_hz"]),
         DeclareLaunchArgument("lidar_rate_hz", default_value=d["lidar_rate_hz"]),
@@ -45,10 +74,12 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("launch_navigation", default_value=d["launch_navigation"]),
         DeclareLaunchArgument("use_rviz", default_value=d["use_rviz"]),
         DeclareLaunchArgument("launch_mujoco_rviz", default_value=d["launch_mujoco_rviz"]),
-        DeclareLaunchArgument("force_body_yaw_follow", default_value=d["force_body_yaw_follow"]),
-        DeclareLaunchArgument("body_yaw_follow_clearance", default_value=d["body_yaw_follow_clearance"]),
-        DeclareLaunchArgument("spin_enabled", default_value=d["spin_enabled"]),
-        DeclareLaunchArgument("spin_rate", default_value=d["spin_rate"]),
+        DeclareLaunchArgument("force_body_yaw_follow", default_value=""),
+        DeclareLaunchArgument("body_yaw_follow_clearance", default_value=""),
+        DeclareLaunchArgument("spin_enabled", default_value=""),
+        DeclareLaunchArgument("spin_rate", default_value=""),
+        DeclareLaunchArgument("idle_spin_enabled", default_value=""),
+        DeclareLaunchArgument("idle_spin_rate", default_value=""),
         DeclareLaunchArgument("enable_lidar", default_value=d["enable_lidar"]),
         DeclareLaunchArgument("lidar_backend", default_value=d["lidar_backend"]),
         DeclareLaunchArgument("lidar_downsample", default_value=d["lidar_downsample"]),
@@ -59,7 +90,14 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("map_start_delay_sec", default_value=d["map_start_delay_sec"]),
         DeclareLaunchArgument("rviz_delay_sec", default_value=d["rviz_delay_sec"]),
         DeclareLaunchArgument("solver_mode", default_value=d["solver_mode"]),
-        DeclareLaunchArgument("max_angular_z", default_value=d["max_angular_z"]),
+        DeclareLaunchArgument("wheel_radius", default_value=""),
+        DeclareLaunchArgument("max_linear_speed", default_value=""),
+        DeclareLaunchArgument("max_linear_accel", default_value=""),
+        DeclareLaunchArgument("max_wheel_speed", default_value=""),
+        DeclareLaunchArgument("max_wheel_acceleration", default_value=""),
+        DeclareLaunchArgument("max_steer_rate", default_value=""),
+        DeclareLaunchArgument("max_angular_z", default_value=""),
+        DeclareLaunchArgument("max_angular_accel", default_value=""),
         DeclareLaunchArgument("telemetry_sampling_window_cycles", default_value=d["telemetry_sampling_window_cycles"]),
         DeclareLaunchArgument("log_level", default_value=d["log_level"]),
         DeclareLaunchArgument("save_odom_layer_on_shutdown", default_value=d["save_odom_layer_on_shutdown"]),
@@ -69,6 +107,10 @@ def generate_launch_description() -> LaunchDescription:
                 PathJoinSubstitution([share, "launch", "rmuc_2025_mujoco.launch.py"])
             ),
             launch_arguments={
+                "scene_profile": "rmul_2027",
+                "params_file": LaunchConfiguration("params_file"),
+                "chassis_type": LaunchConfiguration("chassis_type"),
+                "chassis_params_file": LaunchConfiguration("chassis_params_file"),
                 "model_file": LaunchConfiguration("model_file"),
                 "map_yaml_file": LaunchConfiguration("map_yaml_file"),
                 "prior_pcd_file": LaunchConfiguration("prior_pcd_file"),
@@ -89,6 +131,8 @@ def generate_launch_description() -> LaunchDescription:
                 "body_yaw_follow_clearance": LaunchConfiguration("body_yaw_follow_clearance"),
                 "spin_enabled": LaunchConfiguration("spin_enabled"),
                 "spin_rate": LaunchConfiguration("spin_rate"),
+                "idle_spin_enabled": LaunchConfiguration("idle_spin_enabled"),
+                "idle_spin_rate": LaunchConfiguration("idle_spin_rate"),
                 "enable_lidar": LaunchConfiguration("enable_lidar"),
                 "lidar_backend": LaunchConfiguration("lidar_backend"),
                 "lidar_downsample": LaunchConfiguration("lidar_downsample"),
@@ -103,7 +147,14 @@ def generate_launch_description() -> LaunchDescription:
                 "map_start_delay_sec": LaunchConfiguration("map_start_delay_sec"),
                 "rviz_delay_sec": LaunchConfiguration("rviz_delay_sec"),
                 "solver_mode": LaunchConfiguration("solver_mode"),
+                "wheel_radius": LaunchConfiguration("wheel_radius"),
+                "max_linear_speed": LaunchConfiguration("max_linear_speed"),
+                "max_linear_accel": LaunchConfiguration("max_linear_accel"),
+                "max_wheel_speed": LaunchConfiguration("max_wheel_speed"),
+                "max_wheel_acceleration": LaunchConfiguration("max_wheel_acceleration"),
+                "max_steer_rate": LaunchConfiguration("max_steer_rate"),
                 "max_angular_z": LaunchConfiguration("max_angular_z"),
+                "max_angular_accel": LaunchConfiguration("max_angular_accel"),
                 "telemetry_sampling_window_cycles": LaunchConfiguration(
                     "telemetry_sampling_window_cycles"
                 ),

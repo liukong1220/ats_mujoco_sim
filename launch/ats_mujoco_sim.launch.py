@@ -9,6 +9,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.actions import ExecuteProcess
 from launch.actions import OpaqueFunction
 from launch.actions import RegisterEventHandler
+from launch.actions import SetLaunchConfiguration
 from launch.actions import TimerAction
 from launch.event_handlers import OnProcessExit
 from launch.event_handlers import OnShutdown
@@ -18,7 +19,12 @@ from launch.substitutions import PythonExpression
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
-from ats_mujoco_sim.launch_args import SIM_LIO_ARGUMENTS
+from ats_mujoco_sim.launch_args import (
+    CHASSIS_LIDAR_MOUNT_KEYS,
+    SIM_LIO_ARGUMENTS,
+    load_chassis_lidar_mount,
+    resolve_chassis_profile,
+)
 
 _WAIT_READY_SCRIPT = (
     "import os, sys, time\n"
@@ -151,14 +157,40 @@ def generate_launch_description():
         ]
 
     lio_declarations = [
-        DeclareLaunchArgument(name, default_value=default)
+        DeclareLaunchArgument(
+            name,
+            default_value="" if name in CHASSIS_LIDAR_MOUNT_KEYS else default,
+        )
         for name, default in SIM_LIO_ARGUMENTS.items()
     ]
     lio_parameters = {
         name: LaunchConfiguration(name) for name in SIM_LIO_ARGUMENTS
     }
 
+    def _resolve_sim_chassis_defaults(context):
+        lc = context.launch_configurations
+        chassis, cp_file, merged = resolve_chassis_profile(
+            lc.get("params_file", ""),
+            lc.get("chassis_type", ""),
+            lc.get("chassis_params_file", ""),
+        )
+        mpc_yaml = merged["ats_swerve_mpc"]
+        lidar_mount = load_chassis_lidar_mount(chassis)
+        actions = [
+            SetLaunchConfiguration("chassis_type", chassis),
+            SetLaunchConfiguration("chassis_params_file", cp_file),
+        ]
+        for key in ("wheel_radius", "max_wheel_speed", "max_wheel_acceleration", "max_steer_rate"):
+            if not lc.get(key, "").strip():
+                actions.append(SetLaunchConfiguration(key, str(mpc_yaml[key])))
+        for key in CHASSIS_LIDAR_MOUNT_KEYS:
+            if not lc.get(key, "").strip():
+                actions.append(SetLaunchConfiguration(key, lidar_mount[key]))
+        return actions
+
     return LaunchDescription([
+        DeclareLaunchArgument("params_file", default_value=""),
+        DeclareLaunchArgument("chassis_params_file", default_value=""),
         *lio_declarations,
         DeclareLaunchArgument("model_path", default_value=""),
         DeclareLaunchArgument("scene_file", default_value=""),
@@ -184,12 +216,16 @@ def generate_launch_description():
             default_value="false",
             description="Hold the simulated chassis while keeping sensors and localization active.",
         ),
-        DeclareLaunchArgument("chassis_type", default_value="swerve"),
+        DeclareLaunchArgument(
+            "chassis_type",
+            default_value="",
+            description="Optional override ('swerve' or 'omni_x'); empty reads node_params.yaml.",
+        ),
         DeclareLaunchArgument("swerve_slip_ring_continuous", default_value="true"),
-        DeclareLaunchArgument("wheel_radius", default_value="0.0425"),
-        DeclareLaunchArgument("max_wheel_speed", default_value="3.0"),
-        DeclareLaunchArgument("max_wheel_acceleration", default_value="16.0"),
-        DeclareLaunchArgument("max_steer_rate", default_value="13.0"),
+        DeclareLaunchArgument("wheel_radius", default_value=""),
+        DeclareLaunchArgument("max_wheel_speed", default_value=""),
+        DeclareLaunchArgument("max_wheel_acceleration", default_value=""),
+        DeclareLaunchArgument("max_steer_rate", default_value=""),
         DeclareLaunchArgument(
             "emergency_stop_topic", default_value="/planner/emergency_stop"
         ),
@@ -263,6 +299,7 @@ def generate_launch_description():
                 "mujoco_sim_observe.rviz",
             ]),
         ),
+        OpaqueFunction(function=_resolve_sim_chassis_defaults),
         Node(
             package="ats_mujoco_sim",
             executable="ats_mujoco_sim",
