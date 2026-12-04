@@ -69,7 +69,7 @@ class SwerveMujocoSim(
         self.declare_parameter("swerve_slip_ring_continuous", True)
         self.declare_parameter("wheel_radius", WHEEL_RADIUS_M)
         self.declare_parameter("max_wheel_speed", MAX_WHEEL_SPEED_MPS)
-        self.declare_parameter("max_wheel_acceleration", 16.0)
+        self.declare_parameter("max_wheel_acceleration", 26.0)
         self.declare_parameter("max_steer_rate", MAX_STEER_RATE_RADPS)
         self.declare_parameter("emergency_stop_topic", "/planner/emergency_stop")
         self.declare_parameter("swerve_telemetry_topic", "/swerve/telemetry")
@@ -358,6 +358,7 @@ class SwerveMujocoSim(
         self.last_steer_angles = {name: 0.0 for name in WHEEL_ORDER}
         self.steer_recenter_targets = {name: None for name in WHEEL_ORDER}
         self.last_wheel_speeds = {name: 0.0 for name in WHEEL_ORDER}
+        self.brake_hold_wheel_qpos = {name: None for name in WHEEL_ORDER}
         self.drive_speed_saturated = {name: False for name in WHEEL_ORDER}
         self.drive_acceleration_saturated = {name: False for name in WHEEL_ORDER}
         self.steer_rate_saturated = {name: False for name in WHEEL_ORDER}

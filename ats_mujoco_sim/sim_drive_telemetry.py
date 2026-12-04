@@ -240,6 +240,7 @@ class SimDriveAndTelemetryMixin:
         dt = float(self.model.opt.timestep)
         if self.is_omni_x:
             for target in targets:
+                wheel_joint_id = self.wheel_joint_ids[target.name]
                 wheel_id = self.wheel_actuator_ids[target.name]
                 desired_speed = 0.0 if hard_stop else target.wheel_speed
                 speed_saturated = False
@@ -251,6 +252,7 @@ class SimDriveAndTelemetryMixin:
                     speed_saturated = limited_speed != desired_speed
                     desired_speed = limited_speed
                 acceleration_saturated = False
+                stop_hold = hard_stop or abs(desired_speed) < 1e-4
                 if hard_stop:
                     limited_speed = 0.0
                 else:
@@ -260,7 +262,20 @@ class SimDriveAndTelemetryMixin:
                     limited_delta = min(max(speed_delta, -max_speed_delta), max_speed_delta)
                     limited_speed = previous_speed + limited_delta
                     acceleration_saturated = abs(limited_delta - speed_delta) > 1e-12
-                wheel_ctrl = limited_speed / self.wheel_radius
+                if stop_hold and abs(limited_speed) < 1e-4:
+                    actual_qvel = self._joint_velocity(wheel_joint_id)
+                    hold_q = self.brake_hold_wheel_qpos[target.name]
+                    if hold_q is None and abs(actual_qvel) < 0.5:
+                        hold_q = self._joint_position(wheel_joint_id)
+                        self.brake_hold_wheel_qpos[target.name] = hold_q
+                    wheel_ctrl = (
+                        30.0 * (hold_q - self._joint_position(wheel_joint_id))
+                        if hold_q is not None
+                        else 0.0
+                    )
+                else:
+                    self.brake_hold_wheel_qpos[target.name] = None
+                    wheel_ctrl = limited_speed / self.wheel_radius
                 self.data.ctrl[wheel_id] = self._clamp_actuator_ctrl(wheel_id, wheel_ctrl)
                 self.last_wheel_speeds[target.name] = limited_speed
                 self.drive_speed_saturated[target.name] = speed_saturated
@@ -351,6 +366,7 @@ class SimDriveAndTelemetryMixin:
 
             desired_speed *= alignment
             acceleration_saturated = False
+            stop_hold = hard_stop or abs(desired_speed) < 1e-4
             if hard_stop:
                 limited_speed = 0.0
             else:
@@ -360,7 +376,21 @@ class SimDriveAndTelemetryMixin:
                 limited_delta = min(max(speed_delta, -max_speed_delta), max_speed_delta)
                 limited_speed = previous_speed + limited_delta
                 acceleration_saturated = abs(limited_delta - speed_delta) > 1e-12
-            wheel_ctrl = limited_speed / self.wheel_radius
+            if stop_hold and abs(limited_speed) < 1e-4:
+                wheel_joint_id = self.wheel_joint_ids[target.name]
+                actual_qvel = self._joint_velocity(wheel_joint_id)
+                hold_q = self.brake_hold_wheel_qpos[target.name]
+                if hold_q is None and abs(actual_qvel) < 0.5:
+                    hold_q = self._joint_position(wheel_joint_id)
+                    self.brake_hold_wheel_qpos[target.name] = hold_q
+                wheel_ctrl = (
+                    30.0 * (hold_q - self._joint_position(wheel_joint_id))
+                    if hold_q is not None
+                    else 0.0
+                )
+            else:
+                self.brake_hold_wheel_qpos[target.name] = None
+                wheel_ctrl = limited_speed / self.wheel_radius
 
             self.data.ctrl[steer_id] = self._clamp_actuator_ctrl(
                 steer_id,
@@ -389,7 +419,7 @@ class SimDriveAndTelemetryMixin:
                     self.max_steer_rate,
                 )
             wheel_dof = self.model.jnt_dofadr[self.wheel_joint_ids[name]]
-            if self.hard_stop_requested:
+            if self.freeze_motion:
                 self.data.qvel[wheel_dof] = 0.0
             else:
                 self.data.qvel[wheel_dof] = min(

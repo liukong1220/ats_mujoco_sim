@@ -29,17 +29,19 @@ WHEEL_RADIUS_M = 0.0425
 RUBBER_THICKNESS_M = 0.010
 DRIVE_GEAR_RATIO = 13.3
 STEER_GEAR_RATIO = 1.0
-MOTOR_MAX_RPM = 9006.0  # M3508 rated rotor RPM (24V): 13.3:1, R=0.0425 m -> 3.014 m/s -> floor 3.0 m/s.
-STEER_MAX_RPM = 132.0   # GM6020 rated speed (24V): 13.82 rad/s -> floor 13.0 rad/s (slip-ring continuous).
+MOTOR_MAX_ANGULAR_VELOCITY_RADPS = 943.106  # [rad/s] M3508 rated rotor angular velocity (9006 rpm = 943.106 rad/s).
+STEER_MAX_ANGULAR_VELOCITY_RADPS = 13.823   # [rad/s] GM6020 rated angular velocity (132 rpm = 13.823 rad/s, slip-ring continuous).
+MOTOR_MAX_RPM = MOTOR_MAX_ANGULAR_VELOCITY_RADPS * 60.0 / (2.0 * pi)
+STEER_MAX_RPM = STEER_MAX_ANGULAR_VELOCITY_RADPS * 60.0 / (2.0 * pi)
 ACTUATOR_REDUNDANCY = 1.0
-MAX_WHEEL_SPEED_MPS = 3.0
-MAX_STEER_RATE_RADPS = 13.0
+MAX_WHEEL_SPEED_MPS = 3.0       # [m/s] swerve: 943.106 / 13.3 * 0.0425 = 3.014 m/s -> 3.0 m/s.
+MAX_STEER_RATE_RADPS = 13.0     # [rad/s] swerve: floor(13.823 rad/s).
 
 OMNI_X_WHEEL_OFFSET_X_M = 0.1926
 OMNI_X_WHEEL_OFFSET_Y_M = 0.1901
 OMNI_X_WHEEL_RADIUS_M = 0.0755
 OMNI_X_DRIVE_GEAR_RATIO = 268.0 / 17.0
-OMNI_X_MAX_WHEEL_SPEED_MPS = 4.0  # M3508 9006 rpm / (268/17) * R=0.0755 -> 4.517 m/s -> floor 4.0 m/s.
+OMNI_X_MAX_WHEEL_SPEED_MPS = 4.5  # [m/s] omni_x: 943.106 / (268/17) * 0.0755 = 4.517 m/s -> 4.5 m/s (matches XML ctrlrange ±59.824 rad/s).
 OMNI_X_DRIVE_ANGLES_RAD = {
     "lf": radians(135.0),
     "lr": radians(-135.0),

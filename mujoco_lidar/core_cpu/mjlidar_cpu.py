@@ -110,6 +110,7 @@ class MjLidarCPU:
         supported = {
             int(mujoco.mjtGeom.mjGEOM_PLANE),
             int(mujoco.mjtGeom.mjGEOM_SPHERE),
+            int(mujoco.mjtGeom.mjGEOM_CAPSULE),
             int(mujoco.mjtGeom.mjGEOM_BOX),
             int(mujoco.mjtGeom.mjGEOM_CYLINDER),
         }
@@ -144,6 +145,7 @@ class MjLidarCPU:
         cutoff = self.cutoff_dist
         plane_t = int(mujoco.mjtGeom.mjGEOM_PLANE)
         sphere_t = int(mujoco.mjtGeom.mjGEOM_SPHERE)
+        cap_t = int(mujoco.mjtGeom.mjGEOM_CAPSULE)
         box_t = int(mujoco.mjtGeom.mjGEOM_BOX)
         cyl_t = int(mujoco.mjtGeom.mjGEOM_CYLINDER)
         eps = 1.0e-12
@@ -153,16 +155,29 @@ class MjLidarCPU:
             rot = data.geom_xmat[geom_id].reshape(3, 3)
             size = model.geom_size[geom_id]
             rel = origin - pos
-            # Bounding sphere rejection for finite primitives
+            ray_idx = None
+            sub_dirs = directions
+            # Bounding sphere rejection (coarse + per-ray) for finite primitives
             if gtype != plane_t:
                 rbound = float(model.geom_rbound[geom_id])
                 if rbound <= 0.0:
                     continue
-                if np.dot(rel, rel) > (cutoff + rbound) ** 2:
+                d2 = float(np.dot(rel, rel))
+                if d2 > (cutoff + rbound) ** 2:
                     continue
+                if d2 > rbound * rbound:
+                    proj = -(directions @ rel)
+                    perp2 = d2 - proj * proj
+                    bs_hit = (proj >= -1e-9) & (proj <= cutoff + rbound) & (
+                        perp2 <= rbound * rbound + 1e-9
+                    )
+                    if not np.any(bs_hit):
+                        continue
+                    ray_idx = np.flatnonzero(bs_hit)
+                    sub_dirs = directions[ray_idx]
 
             loc_o = rel @ rot
-            loc_d = directions @ rot
+            loc_d = sub_dirs @ rot
             if gtype == plane_t:
                 # MuJoCo plane lies on local z=0, normal +z; ray hits only from z>0 going downward.
                 if loc_o[2] <= 0.0:
@@ -171,7 +186,7 @@ class MjLidarCPU:
                 valid = dz < -eps
                 if not np.any(valid):
                     continue
-                t = np.full(len(directions), np.inf, dtype=np.float64)
+                t = np.full(len(sub_dirs), np.inf, dtype=np.float64)
                 t[valid] = -loc_o[2] / dz[valid]
                 hx = loc_o[0] + t * loc_d[:, 0]
                 hy = loc_o[1] + t * loc_d[:, 1]
@@ -190,9 +205,44 @@ class MjLidarCPU:
                 valid = (b < 0.0) & (disc >= 0.0)
                 if not np.any(valid):
                     continue
-                t = np.full(len(directions), np.inf, dtype=np.float64)
+                t = np.full(len(sub_dirs), np.inf, dtype=np.float64)
                 t[valid] = -b[valid] - np.sqrt(disc[valid])
                 hit = valid & (t >= 0.0) & (t <= cutoff)
+            elif gtype == cap_t:
+                r = float(size[0])
+                hz = float(size[1])
+                if r <= 0.0 or hz < 0.0:
+                    continue
+                zc = min(max(float(loc_o[2]), -hz), hz)
+                if loc_o[0] * loc_o[0] + loc_o[1] * loc_o[1] + (loc_o[2] - zc) ** 2 <= r * r:
+                    continue  # Origin inside capsule: MuJoCo returns miss
+                t = np.full(len(sub_dirs), np.inf, dtype=np.float64)
+                if hz > 0.0:
+                    a = loc_d[:, 0] ** 2 + loc_d[:, 1] ** 2
+                    b = loc_o[0] * loc_d[:, 0] + loc_o[1] * loc_d[:, 1]
+                    c = loc_o[0] ** 2 + loc_o[1] ** 2 - r * r
+                    disc = b * b - a * c
+                    side_ok = (a > eps) & (disc >= 0.0)
+                    if np.any(side_ok):
+                        t_side = (-b[side_ok] - np.sqrt(disc[side_ok])) / a[side_ok]
+                        z_side = loc_o[2] + t_side * loc_d[side_ok, 2]
+                        good_side = (t_side >= 0.0) & (t_side <= cutoff) & (np.abs(z_side) <= hz)
+                        idx = np.flatnonzero(side_ok)[good_side]
+                        t[idx] = np.minimum(t[idx], t_side[good_side])
+                for zcap in (-hz, hz):
+                    oc = np.array([loc_o[0], loc_o[1], loc_o[2] - zcap], dtype=np.float64)
+                    c_s = float(np.dot(oc, oc)) - r * r
+                    if c_s <= 0.0:
+                        continue
+                    b_s = loc_d @ oc
+                    disc_s = b_s * b_s - c_s
+                    ok_s = (b_s < 0.0) & (disc_s >= 0.0)
+                    if np.any(ok_s):
+                        t_s = -b_s[ok_s] - np.sqrt(disc_s[ok_s])
+                        good_s = (t_s >= 0.0) & (t_s <= cutoff)
+                        idx_s = np.flatnonzero(ok_s)[good_s]
+                        t[idx_s] = np.minimum(t[idx_s], t_s[good_s])
+                hit = np.isfinite(t) & (t >= 0.0) & (t <= cutoff)
             elif gtype == box_t:
                 if np.any(size <= 0.0):
                     continue
@@ -218,7 +268,7 @@ class MjLidarCPU:
                     continue
                 if (loc_o[0] * loc_o[0] + loc_o[1] * loc_o[1] <= r * r) and (abs(loc_o[2]) <= hz):
                     continue  # Origin inside cylinder
-                t = np.full(len(directions), np.inf, dtype=np.float64)
+                t = np.full(len(sub_dirs), np.inf, dtype=np.float64)
                 # Side surface: (ox + t dx)^2 + (oy + t dy)^2 = r^2
                 a = loc_d[:, 0] ** 2 + loc_d[:, 1] ** 2
                 b = loc_o[0] * loc_d[:, 0] + loc_o[1] * loc_d[:, 1]
@@ -246,10 +296,21 @@ class MjLidarCPU:
             else:
                 continue
 
-            closer = hit & ((geom_ids == -1) | (t < distances))
-            if np.any(closer):
-                distances[closer] = t[closer]
-                geom_ids[closer] = geom_id
+            if ray_idx is None:
+                closer = hit & ((geom_ids == -1) | (t < distances))
+                if np.any(closer):
+                    distances[closer] = t[closer]
+                    geom_ids[closer] = geom_id
+            else:
+                hit_local = np.flatnonzero(hit)
+                if hit_local.size > 0:
+                    gidx = ray_idx[hit_local]
+                    t_hit = t[hit_local]
+                    closer = (geom_ids[gidx] == -1) | (t_hit < distances[gidx])
+                    if np.any(closer):
+                        upd = gidx[closer]
+                        distances[upd] = t_hit[closer]
+                        geom_ids[upd] = geom_id
 
     def update(self, mj_data: mujoco.MjData) -> None:
         self.mj_data = mj_data

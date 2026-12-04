@@ -478,6 +478,7 @@ class SimAssetsAndObstaclesMixin:
         self.direct_steer_angles = {name: 0.0 for name in WHEEL_ORDER}
         self.steer_recenter_targets = {name: None for name in WHEEL_ORDER}
         self.last_wheel_speeds = {name: 0.0 for name in WHEEL_ORDER}
+        self.brake_hold_wheel_qpos = {name: None for name in WHEEL_ORDER}
         self.last_motion_time = _timeout_clock(self)
         self.last_speed_time = 0.0
         self.hard_stop_requested = self.freeze_motion or self.emergency_stop_active
