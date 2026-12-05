@@ -56,7 +56,7 @@ bridge、RMUC 场景、RViz 诊断和闭环回归入口。它用于验证从仿�
   （2026-10-30旧domain 115记录，本次未复现），所以这些板也不进hfield，改由沿y倾斜约1.5°的盒子提供碰撞；当前验收边界见主报告9.6。
 - 隧道真实形状（`config/tunnels_2027.yaml`，取自网格实测，精度约 1 cm）：隧道是下沉的口袋，口袋底比两侧高台面低 0.2 m，西侧是约 9° 的缓坡；
   两侧高台块的内壁面给出 0.795 m 的净宽；顶板只是一块 0.34 m 长 x 1.12 m 宽 x 0.167 m 厚的短横梁，下表面离口袋底 0.25 m。
-  `polygon` 是顶板投影，`corridor_polygon` 是两侧高台块之间的净通道，`evaluate_tunnel_pass.py` 按后者评估偏航对齐。
+  `polygon` 是顶板投影，`corridor_polygon` 是两侧高台块之间的净通道，由 `s3_mujoco_acceptance.py` 按后者评估偏航对齐与隧道通过。
 - 用户 PGM（`rmuc_2027.pgm`）把中央高地的轮廓画成一圈封闭的线：高地内部在 PGM 里与外部不连通（腐蚀 0 格也不连通），
   西半场与东半场之间只能从两个 0.795 m 的隧道通过。
 - 场景与资产校验：通过根仓 `scripts/validate_navigation_config.py` 与 `scripts/s3_mujoco_acceptance.py` 校验单源参数、唯一所有权、隧道几何与独立物理接触（本项目已清理包内 `test/` 目录，不使用 `pytest`/`colcon test`）。

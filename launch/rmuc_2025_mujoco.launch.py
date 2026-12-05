@@ -732,7 +732,7 @@ def generate_launch_description() -> LaunchDescription:
             default_value=PathJoinSubstitution([
                 FindPackageShare("ats_sentry_bringup"), "pcd", d["prior_pcd_name"]
             ]),
-            description="GICP prior map; regenerate with scripts/transform_prior_pcd.py.",
+            description="GICP prior map for the legacy RMUC 2025 scene.",
         ),
         DeclareLaunchArgument(
             "params_file",
